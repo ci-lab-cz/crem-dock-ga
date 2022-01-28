@@ -69,19 +69,19 @@ def get_mol_ids(mols):
     return [mol.GetProp('_Name') for mol in mols]
 
 
-def add_protonation(conn, iteration):
+def add_protonation(conn, table_name='mols'):
     '''
     Protonate SMILES by Chemaxon cxcalc utility to get molecule ionization states at pH 7.4.
     Parse output and update db.
     :param conn:
-    :param iteration:
+    :param table_name:
     :return:
     '''
     cur = conn.cursor()
-    smiles_list = list(cur.execute(f"SELECT smi, id FROM mols WHERE iteration = {iteration - 1} AND "
+    smiles_list = list(cur.execute(f"SELECT smi, id FROM {table_name} WHERE docking_score is NULL AND "
                                    f"smi_protonated is NULL"))
     if not smiles_list:
-        sys.stderr.write(f'no molecules to protonate in iteration {iteration}\n')
+        sys.stderr.write('no molecules to protonate in database\n')
         return
 
     smiles, mol_ids = zip(*smiles_list)
@@ -98,7 +98,7 @@ def add_protonation(conn, iteration):
             os.remove(output)
 
     for mol_id, smi_protonated in zip(mol_ids, smiles_protonated):
-        cur.execute("""UPDATE mols
+        cur.execute(f"""UPDATE {table_name}
                        SET smi_protonated = ?
                        WHERE
                            id = ?
@@ -106,47 +106,53 @@ def add_protonation(conn, iteration):
     conn.commit()
 
 
-def update_db(conn, iteration, plif_ref=None, plif_protein_fname=None, ncpu=1):
+def update_db(conn, plif_ref=None, plif_protein_fname=None, ncpu=1, table_name='mols'):
     """
     Post-process all docked molecules from an individual iteration.
     Calculate rmsd of a molecule to a parent mol. Insert rmsd in output db.
     :param conn: connection to docking DB
-    :param iteration: current iteration
+    :param table_name: mols or tautomers
     :param plif_ref: list of reference interactions (str)
     :param plif_protein_fname: PDB file with a protein containing all hydrogens to calc plif
     :param ncpu: number of cpu cores
     :return:
     """
     cur = conn.cursor()
+    if table_name == 'mols':
+        iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0] + 1
+        mol_ids = get_docked_mol_ids(conn, iteration)
+        mols = get_mols(conn, mol_ids)
+        # parent_ids and parent_mols can be empty if all compounds do not have parents
+        parent_ids = dict(cur.execute(f"SELECT id, parent_id "
+                                      f"FROM mols "
+                                      f"WHERE id IN ({','.join('?' * len(mol_ids))}) AND "
+                                      f"parent_id IS NOT NULL", mol_ids))
+        uniq_parent_ids = list(set(parent_ids.values()))
+        parent_mols = get_mols(conn, uniq_parent_ids)
+        parent_mols = {m.GetProp('_Name'): m for m in parent_mols}
 
-    mol_ids = get_docked_mol_ids(conn, iteration)
-    mols = get_mols(conn, mol_ids)
-    # parent_ids and parent_mols can be empty if all compounds do not have parents
-    parent_ids = dict(cur.execute(f"SELECT id, parent_id "
-                                  f"FROM mols "
-                                  f"WHERE id IN ({','.join('?' * len(mol_ids))}) AND "
-                                  f"parent_id IS NOT NULL", mol_ids))
-    uniq_parent_ids = list(set(parent_ids.values()))
-    parent_mols = get_mols(conn, uniq_parent_ids)
-    parent_mols = {m.GetProp('_Name'): m for m in parent_mols}
+        # update rmsd
+        for mol in mols:
+            rms = None
+            mol_id = mol.GetProp('_Name')
+            try:
+                parent_mol = parent_mols[parent_ids[mol_id]]
+                rms = get_rmsd(mol, parent_mol)
+            except KeyError:  # missing parent mol
+                pass
 
-    # update rmsd
-    for mol in mols:
-        rms = None
-        mol_id = mol.GetProp('_Name')
-        try:
-            parent_mol = parent_mols[parent_ids[mol_id]]
-            rms = get_rmsd(mol, parent_mol)
-        except KeyError:  # missing parent mol
-            pass
+            cur.execute("""UPDATE mols
+                               SET 
+                                   rmsd = ? 
+                               WHERE
+                                   id = ?
+                            """, (rms, mol_id))
+        conn.commit()
+    elif table_name == 'tautomers':
+        mol_ids = list(cur.execute(f"SELECT id FROM tautomers WHERE mol_block IS NOT NULL"))
+        mol_ids = [i[0] for i in mol_ids]
+        mols = get_mols(conn, mol_ids, table_name='tautomers')
 
-        cur.execute("""UPDATE mols
-                           SET 
-                               rmsd = ? 
-                           WHERE
-                               id = ?
-                        """, (rms, mol_id))
-    conn.commit()
 
     # update plif
     if plif_ref is not None:
@@ -157,7 +163,7 @@ def update_db(conn, iteration, plif_ref=None, plif_protein_fname=None, ncpu=1):
                                                        plif_protein_fname=plif_protein_fname,
                                                        plif_ref_df=ref_df),
                                                mols):
-            cur.execute("""UPDATE mols
+            cur.execute(f"""UPDATE {table_name}
                                SET 
                                    plif_sim = ? 
                                WHERE
@@ -214,22 +220,29 @@ def get_docked_mol_data(conn, iteration):
     return df
 
 
-def get_mols(conn, mol_ids):
+def get_mols(conn, mol_ids, table_name='mols'):
     """
     Returns list of Mol objects from docking DB, order is arbitrary, molecules with errors will be silently skipped
     :param conn: connection to docking DB
     :param mol_ids: list of molecules to retrieve
+    :param table_name: mols or tautomers
     :return:
     """
     cur = conn.cursor()
-    sql = f'SELECT mol_block, protected_user_canon_ids FROM mols WHERE id IN ({",".join("?" * len(mol_ids))})'
+    if table_name == 'mols':
+        sql = f'SELECT mol_block, protected_user_canon_ids FROM mols WHERE id IN ({",".join("?" * len(mol_ids))})'
+    elif table_name == 'tautomers':
+        sql = f'SELECT mol_block FROM tautomers WHERE id IN ({",".join("?" * len(mol_ids))})'
+    else:
+        raise ValueError('wrong table name was supplied')
+
     mols = []
     for items in cur.execute(sql, mol_ids):
         m = Chem.MolFromMolBlock(items[0], removeHs=False)
         Chem.AssignAtomChiralTagsFromStructure(m)
         if not m:
             continue
-        if items[1] is not None:
+        if len(items) > 1 and items[1] is not None:
             m.SetProp('protected_user_canon_ids', items[1])
         mols.append(m)
     cur.close()
@@ -465,15 +478,15 @@ def __grow_mols(mols, protein_pdbqt, max_mw, max_rtb, max_logp, h_dist_threshold
     return res
 
 
-def insert_db(conn, data, cols=None):
+def insert_db(conn, data, cols=None, table_name='mols'):
     if data:
         cur = conn.cursor()
         ncols = len(data[0])
         if cols is None:
-            cur.executemany(f"INSERT OR IGNORE INTO mols VAlUES({','.join('?' * ncols)})", data)
+            cur.executemany(f"INSERT OR IGNORE INTO {table_name} VAlUES({','.join('?' * ncols)})", data)
         else:
             cols = ', '.join(cols)
-            cur.executemany(f"INSERT OR IGNORE INTO mols ({cols}) VAlUES({','.join('?' * ncols)})", data)
+            cur.executemany(f"INSERT OR IGNORE INTO {table_name} ({cols}) VAlUES({','.join('?' * ncols)})", data)
         conn.commit()
 
 
@@ -503,6 +516,19 @@ def create_db(fname):
              mol_block TEXT,
              protected_user_canon_ids TEXT DEFAULT NULL,
              time TEXT
+            )""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS tautomers
+            (
+             id TEXT PRIMARY KEY,
+             smi TEXT NOT NULL UNIQUE,
+             smi_protonated TEXT,
+             docking_score REAL,
+             rmsd REAL,
+             plif_sim REAL,
+             pdb_block TEXT,
+             mol_block TEXT,
+             time TEXT,
+             duplicate TEXT
             )""")
     conn.commit()
     conn.close()
@@ -893,6 +919,42 @@ def ranking_by_num_heavy_atoms_qed(conn, mol_ids):
     return stat_scores
 
 
+def tautomer_refinement(conn, ncpu):
+    cur = conn.cursor()
+    smiles_dict = dict(cur.execute("SELECT smi, id FROM mols WHERE iteration != 0"))
+    smiles, mol_ids = zip(*iter(smiles_dict.items()))
+
+    with tempfile.NamedTemporaryFile(suffix='.smi', mode='w', encoding='utf-8') as tmp:
+        fd, output = tempfile.mkstemp()
+        try:
+            tmp.writelines(['\n'.join(smiles)])
+            tmp.flush()
+            cmd_run = f"cxcalc moststabletautomer -f smiles '{tmp.name}' > '{output}'"
+            subprocess.call(cmd_run, shell=True)
+            stable_tautomers = open(output).read().split('\n')
+        finally:
+            os.remove(output)
+
+    with Pool(ncpu) as p:
+        canonical_smiles = [x for x in p.map(Chem.CanonSmiles, stable_tautomers)]
+    data = [(id_, canon_smi) for smi, canon_smi, id_ in zip(smiles, canonical_smiles, mol_ids)
+                     if smi != canon_smi]
+
+    if data:
+        cols = ['id', 'smi']
+        insert_db(conn, data, cols, table_name='tautomers')
+
+    cur.execute("""UPDATE tautomers
+                       SET 
+                          docking_score = mols.docking_score,
+                          duplicate = mols.id
+                       FROM
+                          mols
+                       WHERE
+                           mols.smi = tautomers.smi
+                    """)
+    conn.commit()
+
 def make_iteration(dbname, iteration, protein_pdbqt, protein_setup, ntop, nclust, mw, rmsd, rtb, logp, alg_type,
                    ranking_func, ncpu, protonation, make_docking=True, use_dask=False, plif_list=None,
                    plif_protein=None, plif_cutoff=1, prefix=None, **kwargs):
@@ -900,11 +962,11 @@ def make_iteration(dbname, iteration, protein_pdbqt, protein_setup, ntop, nclust
     sys.stderr.write(f'iteration {iteration} started\n')
     conn = sqlite3.connect(dbname)
     if protonation:
-        add_protonation(conn, iteration)
+        add_protonation(conn=conn)
     if make_docking:
-        Docking.iter_docking(dbname=dbname, receptor_pdbqt_fname=protein_pdbqt, protein_setup=protein_setup,
-                             protonation=protonation, iteration=iteration, use_dask=use_dask, ncpu=ncpu)
-        update_db(conn, iteration, plif_ref=plif_list, plif_protein_fname=plif_protein, ncpu=ncpu)
+        Docking.iter_docking(dbname=dbname, table_name='mols', receptor_pdbqt_fname=protein_pdbqt, protein_setup=protein_setup,
+                             protonation=protonation, use_dask=use_dask, ncpu=ncpu)
+        update_db(conn, plif_ref=plif_list, plif_protein_fname=plif_protein, ncpu=ncpu)
 
         res = []
         mol_data = get_docked_mol_data(conn, iteration)
@@ -947,11 +1009,18 @@ def make_iteration(dbname, iteration, protein_pdbqt, protein_setup, ntop, nclust
                            supply_parent_child_mols(res)):
             data.extend(d)
         p.close()
-        insert_db(conn, data)
+        insert_db(conn, data=data)
         return True
 
     else:
         sys.stderr.write('Growth has stopped\n')
+        conn = sqlite3.connect(dbname)
+        tautomer_refinement(conn=conn, ncpu=ncpu)
+        if protonation:
+            add_protonation(conn=conn, table_name='tautomers')
+        Docking.iter_docking(dbname=dbname, table_name='tautomers', receptor_pdbqt_fname=protein_pdbqt, protein_setup=protein_setup,
+                             protonation=protonation, use_dask=use_dask, ncpu=ncpu)
+        update_db(conn, plif_ref=plif_list, plif_protein_fname=plif_protein, ncpu=ncpu, table_name='tautomers')
         return False
 
 
