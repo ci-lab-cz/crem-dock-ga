@@ -1,24 +1,23 @@
-# -*- coding: utf-8 -*-
-"""
-    pyeasyga module
-"""
-
 import random
 import copy
-from concurrent import futures
 from operator import attrgetter
-
-from six.moves import range
-
 from crem.crem import mutate_mol
 from rdkit import Chem
 from rdkit.Chem.Descriptors import MolWt
+import grow
+import sqlite3
+from scripts import Docking, plif
+from collections import OrderedDict
+import numpy as np
 
 
 class GeneticAlgorithm(object):
-    def __init__(self, initial_data, db_name, population_size=50, generations=10, crossover_probability=0.8,
-                 mutation_probability=0.9, elitism=True, maximise_fitness=True, max_gene_len=5,
-                 verbose=False, random_state=None):
+    def __init__(self, initial_data, out_db, db_name,
+                 protein_pdbqt, protein_setup, mw=450, rmsd=0.2, rtb=4, logp=6, use_dask=False,
+                 population_size=50, generations=10, crossover_probability=0.8,
+                 mutation_probability=0.9, elitism=True, maximise_fitness=False, max_gene_len=5,
+                 protonation=True, plif_list=None, plif_protein=None, plif_cutoff=1, prefix=None,
+                 ncpu=1, verbose=False, random_state=None):
         """Instantiate the Genetic Algorithm.
         :param initial_data: input data to the Genetic Algorithm
         :type initial_data: list of objects
@@ -31,10 +30,14 @@ class GeneticAlgorithm(object):
          (replace first random chromosome in the new population)
         :param bool maximise_fitness
         :param int max_gene_len max length of the each gene
+        :param protonation
         :param int: random seed. defaults to None
         """
 
         self.initial_data = initial_data
+        self.db_fragment = db_name
+        self.out_db = out_db
+
         self.population_size = population_size
         self.generations = generations
         self.crossover_probability = crossover_probability
@@ -43,28 +46,98 @@ class GeneticAlgorithm(object):
         self.maximise_fitness = maximise_fitness
         self.verbose = verbose
         self.max_gene_len = max_gene_len
-        self.db_name = db_name
         # seed random number generator
         self.random = random.Random(random_state)
         self.current_generation = []
+        self.n_iteration = 0
+        self.n_mol = 0
 
-        self.fitness_function = None
         self.tournament_size = self.population_size // 10
         self.selection_function = self.tournament_selection
 
+        self.protein_pdbqt = protein_pdbqt
+        self.protein_setup = protein_setup
+        self.mw = mw
+        self.rmsd = rmsd
+        self.rtb = rtb
+        self.logp = logp
+
+        self.protonation = protonation
+        self.plif_list = plif_list
+        self.plif_protein = plif_protein
+        self.plif_cutoff = plif_cutoff
+        self.use_dask = use_dask
+        self.prefix = prefix
+        self.ncpu = ncpu
+        self._conn = sqlite3.connect(out_db)
+
+        self.fitness_equation = OrderedDict({'mw': 0.1, 'rtb': 0.1, 'docking_score': -0.5, 'rmsd': 0.3})
 
 
-    def create_individual(self, seed_data, **kwargs):
+    def fitness_function(self, genes):
+        # [(gene1_term1, gene1_term2..), (geneN_terms)]
+        terms_genes_list = np.array(self._get_terms4mol(genes))
+        sum_terms = terms_genes_list.sum(axis=0)
+        fitness_score = sum([v*sum_terms[n] for n, v in enumerate(self.fitness_equation.values())])
+        return fitness_score
+
+    def _add_isomermutation(self, data):
+        # split into 2 func for clean code (optimal merge add and get)
+        grow.insert_db(self._conn, data)
+
+
+    def get_isomermutation(self, parent_mol, mol):
+        # get 1 isomer and save it to chromosome
+        #TODO why iteration -1 in protonation function
+        data = grow.prep_data_for_insert(parent_mol, mol, n=self.n_mol, iteration=self.n_iteration,
+                                         rtb=self.rtb, mw=self.mw, logp=self.logp, prefix=self.prefix, maxIsomers=1)
+        if data:
+            self.n_mol += 1
+            isomer_mol = Chem.MolFromSmiles(data[0][2])
+            isomer_mol.SetProp('_Name', str(data[0][0]))
+            self._add_isomermutation(data)
+            return isomer_mol
+        else:
+            return None
+
+
+    def _get_terms4mol(self, mols):
+        cur = self._conn.cursor()
+        print(mols)
+        terms_list = list(cur.execute(f"SELECT {', '.join(self.fitness_equation.keys())} FROM mols WHERE smi IN ({','.join('?' * len(mols))})",
+                                      [Chem.MolToSmiles(Chem.RemoveHs(m), isomericSmiles=True) for m in mols]))
+        cur.close()
+        return terms_list
+
+
+    def _make_docking(self):
+        if self.protonation:
+            grow.add_protonation(conn=self._conn)
+
+        Docking.iter_docking(dbname=self.out_db, receptor_pdbqt_fname=self.protein_pdbqt, protein_setup=self.protein_setup,
+                             protonation=self.protonation, use_dask=self.use_dask, table_name='mols', ncpu=self.ncpu)
+
+        grow.update_db(self._conn, plif_ref=self.plif_list, plif_protein_fname=self.plif_protein, ncpu=self.ncpu)
+
+
+    def _accept_mutation(self, new_population):
+        for individual in new_population:
+            for gene in individual.genes:
+                pass
+
+    def create_individual(self, **kwargs):
         """Create a candidate solution representation.
         e.g. for a bit array representation:
-        # >>> return [random.randint(0, 1) for _ in range(len(data))]
         :param seed_data: input data to the Genetic Algorithm
         :type seed_data: list of objects
         :returns: candidate solution representation as a list
         """
-        return [i[1] for i in mutate_mol(seed_data,
-                                         max_replacements=self.max_gene_len, return_mol=True,
-                                         db_name=self.db_name, **kwargs)]
+        data = []
+        for res_mut in mutate_mol(self.initial_data, max_replacements=self.max_gene_len, return_mol=True,
+                            db_name=self.db_fragment, **kwargs):
+            data.append(self.get_isomermutation(parent_mol=self.initial_data, mol=res_mut[1]))
+
+        return data
 
 
     def crossover_function(self, parent_1, parent_2):
@@ -80,11 +153,18 @@ class GeneticAlgorithm(object):
 
     def mutate_function(self, individual, **kwargs):
         """Reverse the bit of a random index in an individual."""
+        # todo generate a set and choose the best molecule from child - option and ?
         mutate_index = self.random.randrange(len(individual))
         res_mut = list(mutate_mol(individual[mutate_index], return_mol=True, max_replacements=1,
-                                  db_name=self.db_name, **kwargs))
+                                  db_name=self.db_fragment, **kwargs))
         if res_mut:
-            individual[mutate_index] = res_mut[0][1]
+            isomer_mut_mol = self.get_isomermutation(parent_mol=individual[mutate_index], mol=res_mut[0][1])
+            if isomer_mut_mol is not None:
+                return mutate_index, isomer_mut_mol
+
+        return None, None
+        #     individual[mutate_index] = res_mut[0][1]
+
 
     def random_selection(self, population):
         """Select and return a random member of the population."""
@@ -106,39 +186,18 @@ class GeneticAlgorithm(object):
         """
         initial_population = []
         for _ in range(self.population_size):
-            gene = self.create_individual(self.initial_data, **kwargs)
+            gene = self.create_individual(**kwargs)
             individual = Chromosome(gene)
             initial_population.append(individual)
         self.current_generation = initial_population
 
-    def calculate_population_fitness(self, n_workers=None, parallel_type="processing"):
+    def calculate_population_fitness(self):
         """Calculate the fitness of every member of the given population using
         the supplied fitness_function.
         """
-        # If using a single worker, run on a simple for loop to avoid losing
-        # time creating processes.
-        if n_workers == 1:
+        for individual in self.current_generation:
+            individual.fitness = self.fitness_function(individual.genes)
 
-            for individual in self.current_generation:
-                individual.fitness = self.fitness_function(
-                    individual.genes)
-        else:
-
-            if "process" in parallel_type.lower():
-                executor = futures.ProcessPoolExecutor(max_workers=n_workers)
-            else:
-                executor = futures.ThreadPoolExecutor(max_workers=n_workers)
-
-            # Create two lists from the same size to be passed as args to the
-            # map function.
-            genes = [individual.genes for individual in self.current_generation]
-            data = [self.initial_data for _ in self.current_generation]
-
-            with executor as pool:
-                results = pool.map(self.fitness_function, genes)
-
-            for individual, result in zip(self.current_generation, results):
-                individual.fitness = result
 
     def rank_population(self):
         """Sort the population by fitness according to the order defined by
@@ -170,8 +229,8 @@ class GeneticAlgorithm(object):
                     parent_1.genes, parent_2.genes)
 
             if can_mutate:
-                self.mutate_function(child_1.genes, **kwargs)
-                self.mutate_function(child_2.genes, **kwargs)
+                child_1.mut_position, child_1.mutation = self.mutate_function(child_1.genes, **kwargs)
+                child_2.mut_position, child_2.mutation = self.mutate_function(child_2.genes, **kwargs)
 
             new_population.append(child_1)
             if len(new_population) < self.population_size:
@@ -180,37 +239,40 @@ class GeneticAlgorithm(object):
         if self.elitism:
             new_population[0] = elite
 
+        self._make_docking()
+        self._accept_mutation(new_population)
         self.current_generation = new_population
 
-    def create_first_generation(self, n_workers=None, parallel_type="processing", **kwargs):
+    def create_first_generation(self, **kwargs):
         """Create the first population, calculate the population's fitness and
         rank the population by fitness according to the order specified.
         """
-        self.create_initial_population()
-        self.calculate_population_fitness(
-            n_workers=n_workers, parallel_type=parallel_type
-        )
+        # dock init data
+        self._make_docking()
+
+        self.n_iteration = 1
+        self.create_initial_population(**kwargs)
+        self._make_docking()
+
+        self.calculate_population_fitness()
         self.rank_population()
 
-    def create_next_generation(self, n_workers=None, parallel_type="processing",**kwargs):
+    def create_next_generation(self, **kwargs):
         """Create subsequent populations, calculate the population fitness and
         rank the population by fitness in the order specified.
         """
         self.create_new_population(**kwargs)
-        self.calculate_population_fitness(
-            n_workers=n_workers, parallel_type=parallel_type
-        )
+        self.calculate_population_fitness()
         self.rank_population()
         if self.verbose:
             print("Fitness: %f" % self.best_individual()[0])
 
-    def run(self, n_workers=None, parallel_type="processing", **kwargs):
+    def run(self, **kwargs):
         """Run (solve) the Genetic Algorithm."""
-        self.create_first_generation(
-                n_workers=n_workers, parallel_type=parallel_type, **kwargs)
+        self.create_first_generation(**kwargs)
 
-        for _ in range(1, self.generations):
-            self.create_next_generation(n_workers=n_workers, parallel_type=parallel_type, **kwargs)
+        for self.n_iteration in range(2, self.generations+2):
+            self.create_next_generation(**kwargs)
 
     def best_individual(self):
         """Return the individual with the best fitness in the current
@@ -233,20 +295,38 @@ class Chromosome(object):
         """Initialise the Chromosome."""
         self.genes = genes
         self.fitness = 0
+        self.mut_position = None
+        self.mutation = None
 
     def __repr__(self):
         """Return initialised Chromosome representation in human readable form.
         """
         return repr((self.fitness, self.genes))
 
-input_data = Chem.MolFromSmiles('CC(=O)OC1=CC=CC=C1C(=O)O')
-a = GeneticAlgorithm(input_data, verbose=True, db_name='fragments.db')
 
-
-def fitness(gene):
+def fitness1(gene):
     sum_MWt = sum([MolWt(member) for member in gene])
     return sum_MWt
 
 
-a.fitness_function = fitness
-a.run()
+def main():
+    out_db = 'mutation_procedure.db'
+    input_data = Chem.MolFromSmiles('CC(=O)OC1=CC=CC=C1C(=O)O')
+    input_data.SetProp('_Name', 'd1')
+    grow.create_db(out_db)
+    grow.insert_starting_structures_to_db('test/smi.smi', out_db, None)
+
+    a = GeneticAlgorithm(initial_data=input_data,
+                     out_db=out_db,
+                     protein_pdbqt = 'test/protein.pdbqt',
+                     protein_setup = 'test/config.txt',
+                     protonation=True,
+                     population_size=2, generations=3, crossover_probability=0.8,
+                     mutation_probability=0.9, elitism=True, maximise_fitness=False, max_gene_len=3,
+                     random_state=None, verbose=True, ncpu=6,
+                     db_name='replacements_sa2_f5.db')
+    a.run()
+
+
+if __name__ == '__main__':
+    main()

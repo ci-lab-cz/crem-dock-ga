@@ -26,6 +26,7 @@ from rdkit.Chem.EnumerateStereoisomers import EnumerateStereoisomers, StereoEnum
 from rdkit.Chem.rdMolDescriptors import CalcNumRotatableBonds
 from scipy.spatial import distance_matrix
 from sklearn.cluster import KMeans
+from rdkit.Chem import rdFMCS
 
 from scripts import Docking, plif
 from arg_types import cpu_type, filepath_type, similarity_value_type, str_lower_type
@@ -179,16 +180,37 @@ def get_rmsd(child_mol, parent_mol):
     :param parent_mol: Mol
     :return:
     """
+    def get_rms(child_mol, parent_mol, ids_child, ids_parent ):
+        diff = np.array(child_mol.GetConformer().GetPositions()[ids_child,]) - np.array(
+            parent_mol.GetConformer().GetPositions()[ids_parent,])
+        rms = np.sqrt((diff ** 2).sum() / len(diff))
+        return rms
+
+#TODO test
     child_mol = neutralize_atoms(Chem.RemoveHs(child_mol))
     parent_mol = neutralize_atoms(Chem.RemoveHs(parent_mol))
     match_ids = child_mol.GetSubstructMatches(parent_mol, uniquify=False, useChirality=True)
     best_rms = float('inf')
-    for ids in match_ids:
-        diff = np.array(child_mol.GetConformer().GetPositions()[ids,]) - np.array(
-            parent_mol.GetConformer().GetPositions())
-        rms = np.sqrt((diff ** 2).sum() / len(diff))
-        if rms < best_rms:
-            best_rms = rms
+    if not match_ids:
+        mcs = rdFMCS.FindMCS([child_mol, parent_mol], threshold=1.0,
+                             ringMatchesRingOnly=False, completeRingsOnly=False,
+                             matchChiralTag=True)
+        patt = Chem.MolFromSmarts(mcs.smartsString)
+        refMatch, molMatch = parent_mol.GetSubstructMatches(patt, uniquify=False), \
+                             child_mol.GetSubstructMatches(patt, uniquify=False)
+
+        for ids_parent in refMatch:
+            for ids_child in molMatch:
+                rms = get_rms(child_mol=child_mol, parent_mol=parent_mol, ids_child=ids_child, ids_parent=ids_parent)
+                if rms < best_rms:
+                    best_rms = rms
+
+    else:
+        for ids in match_ids:
+            rms = get_rms(child_mol=child_mol, parent_mol=parent_mol, ids_child=ids, ids_parent=tuple(range(parent_mol.GetNumAtoms())))
+
+            if rms < best_rms:
+                best_rms = rms
     return round(best_rms, 3)
 
 
@@ -789,8 +811,8 @@ def get_canon_for_atom_idx(mol, idx):
     return sorted(canon_ranks[idx].tolist())
 
 
-def get_isomers(mol):
-    opts = StereoEnumerationOptions(tryEmbedding=True, maxIsomers=32)
+def get_isomers(mol, maxIsomers):
+    opts = StereoEnumerationOptions(tryEmbedding=True, maxIsomers=maxIsomers)
     # this is a workaround for rdkit issue - if a double bond has STEREOANY it will cause errors at
     # stereoisomer enumeration, we replace STEREOANY with STEREONONE in these cases
     try:
@@ -811,7 +833,7 @@ def calc_properties(mol):
     return mw, rtb, logp, qed
 
 
-def prep_data_for_insert(parent_mol, mol, n, iteration, rtb, mw, logp, prefix):
+def prep_data_for_insert(parent_mol, mol, n, iteration, rtb, mw, logp, prefix, maxIsomers=32):
     """
 
     :param parent_mol:
@@ -825,7 +847,7 @@ def prep_data_for_insert(parent_mol, mol, n, iteration, rtb, mw, logp, prefix):
     data = []
     mol_mw, mol_rtb, mol_logp, mol_qed = calc_properties(mol)
     if mol_mw <= mw and mol_rtb <= rtb and mol_logp <= logp:
-        isomers = get_isomers(mol)
+        isomers = get_isomers(mol, maxIsomers)
         for i, m in enumerate(isomers):
             m = Chem.AddHs(m)
             mol_id = str(iteration).zfill(3) + '-' + str(n).zfill(6) + '-' + str(i).zfill(2)
@@ -1057,17 +1079,17 @@ def main():
                         help='disable protonation of molecules before docking. Protonation requires installed '
                              'cxcalc chemaxon utility.')
     parser.add_argument('-t', '--algorithm', default=2, type=int, choices=[1, 2, 3, 4],
-                        help='the number of the search algorithm: 1 - greedy search, 2 - deep clustering (if some '
+                        help='Grow: the number of the search algorithm: 1 - greedy search, 2 - deep clustering (if some '
                              'molecules from a cluster cannot be grown they will be replaced with new lower scored '
                              'ones), 3 - clustering, 4 - Pareto front (MW vs. docking score).')
     parser.add_argument('--ntop', type=int, default=20, required=False,
-                        help='the number of the best molecules to select for the next iteration in the case of greedy '
+                        help='Grow: the number of the best molecules to select for the next iteration in the case of greedy '
                              'search (algorithm 1) or the number of molecules from each cluster in the case of '
                              'clustering (algorithms 2 and 3).')
     parser.add_argument('--nclust', type=int, default=20, required=False,
-                        help='the number of KMeans clusters to consider for molecule selection.')
+                        help='Grow: the number of KMeans clusters to consider for molecule selection.')
     parser.add_argument('--ranking', required=False, type=int, default=1, choices=[1, 2, 3, 4],
-                        help='the number of the algorithm for ranking molecules: 1 - ranking based on docking scores, '
+                        help='Grow: the number of the algorithm for ranking molecules: 1 - ranking based on docking scores, '
                              '2 - ranking based on docking scores and QED, '
                              '3 - ranking based on docking score/number heavy atoms of molecule,'
                              '4 - raking based on docking score/number heavy atoms of molecule and QED')
