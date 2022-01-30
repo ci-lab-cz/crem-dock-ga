@@ -3,17 +3,18 @@ import copy
 from operator import attrgetter
 from crem.crem import mutate_mol
 from rdkit import Chem
-from rdkit.Chem.Descriptors import MolWt
 import grow
 import sqlite3
 from scripts import Docking, plif
 from collections import OrderedDict
 import numpy as np
+import math
+import sys
 
 
 class GeneticAlgorithm(object):
     def __init__(self, initial_data, out_db, db_name,
-                 protein_pdbqt, protein_setup, mw=450, rmsd=0.2, rtb=4, logp=6, use_dask=False,
+                 protein_pdbqt, protein_setup, mw=450, rmsd=2, rtb=4, logp=6, use_dask=False,
                  population_size=50, generations=10, crossover_probability=0.8,
                  mutation_probability=0.9, elitism=True, maximise_fitness=False, max_gene_len=5,
                  protonation=True, plif_list=None, plif_protein=None, plif_cutoff=1, prefix=None,
@@ -71,26 +72,30 @@ class GeneticAlgorithm(object):
         self.ncpu = ncpu
         self._conn = sqlite3.connect(out_db)
 
-        self.fitness_equation = OrderedDict({'mw': 0.1, 'rtb': 0.1, 'docking_score': -0.5, 'rmsd': 0.3})
+        self.fitness_equation = OrderedDict({'mw': 0.1, 'rtb': 0.1, 'docking_score': 0.5, 'rmsd': 0.3})
 
 
     def fitness_function(self, genes):
-        # [(gene1_term1, gene1_term2..), (geneN_terms)]
-        terms_genes_list = np.array(self._get_terms4mol(genes))
+        terms_genes_list = np.array(self._get_terms4mol(genes, self.fitness_equation.keys()))
         sum_terms = terms_genes_list.sum(axis=0)
-        fitness_score = sum([v*sum_terms[n] for n, v in enumerate(self.fitness_equation.values())])
+        fitness_score = round(sum([v*sum_terms[n] for n, v in enumerate(self.fitness_equation.values())])/len(genes), 3)
         return fitness_score
+
+    @staticmethod
+    def __sigmoid(x):
+        return 1 / (1 + math.exp(-x))
 
     def _add_isomermutation(self, data):
         # split into 2 func for clean code (optimal merge add and get)
         grow.insert_db(self._conn, data)
 
-
-    def get_isomermutation(self, parent_mol, mol):
+    def get_add_isomermutation(self, parent_mol, mol):
         # get 1 isomer and save it to chromosome
-        #TODO why iteration -1 in protonation function
-        data = grow.prep_data_for_insert(parent_mol, mol, n=self.n_mol, iteration=self.n_iteration,
-                                         rtb=self.rtb, mw=self.mw, logp=self.logp, prefix=self.prefix, maxIsomers=1)
+        data = grow.prep_data_for_insert(parent_mol, mol, n=self.n_mol,
+                                         iteration=self.n_iteration,
+                                         rtb=self.rtb, mw=self.mw,
+                                         logp=self.logp, prefix=self.prefix,
+                                         maxIsomers=1)
         if data:
             self.n_mol += 1
             isomer_mol = Chem.MolFromSmiles(data[0][2])
@@ -101,10 +106,15 @@ class GeneticAlgorithm(object):
             return None
 
 
-    def _get_terms4mol(self, mols):
+    def _get_terms4mol(self, mols, terms):
+        '''
+
+        :param mols:
+        :param terms:
+        :return: np.array has format like [(gene1_term1, gene1_term2..), (geneN_terms)]
+        '''
         cur = self._conn.cursor()
-        print(mols)
-        terms_list = list(cur.execute(f"SELECT {', '.join(self.fitness_equation.keys())} FROM mols WHERE smi IN ({','.join('?' * len(mols))})",
+        terms_list = list(cur.execute(f"SELECT {', '.join(terms)} FROM mols WHERE smi IN ({','.join('?' * len(mols))})",
                                       [Chem.MolToSmiles(Chem.RemoveHs(m), isomericSmiles=True) for m in mols]))
         cur.close()
         return terms_list
@@ -120,10 +130,23 @@ class GeneticAlgorithm(object):
         grow.update_db(self._conn, plif_ref=self.plif_list, plif_protein_fname=self.plif_protein, ncpu=self.ncpu)
 
 
-    def _accept_mutation(self, new_population):
-        for individual in new_population:
-            for gene in individual.genes:
-                pass
+    def _accept_mutation(self, ev_term='docking_score'):
+        for n in range(1, len(self.current_generation)):
+            individual = self.current_generation[n]
+            mutation, mutation_position = individual.mutation, individual.mutation_position
+            if mutation is None:
+                continue
+            mutated_member = individual.genes[individual.mutation_position]
+            terms = dict(self._get_terms4mol([mutated_member, mutation], terms=['smi', ev_term]))
+            activate_value = round(self.__sigmoid((terms[Chem.MolToSmiles(mutated_member)] - terms[Chem.MolToSmiles(mutation)])), 2)
+            # if can accept
+            # TODO if mutation too good - better accept it? random until 0.8, or more iteration higher threshold
+            if self.random.random() < activate_value:
+                if self.verbose:
+                    sys.stdout.write(f'Accepted mutation activation value: {activate_value}\n')
+                self.current_generation[n].mutation_accepted = True
+                self.current_generation[n].genes[individual.mutation_position] = mutation
+
 
     def create_individual(self, **kwargs):
         """Create a candidate solution representation.
@@ -133,9 +156,12 @@ class GeneticAlgorithm(object):
         :returns: candidate solution representation as a list
         """
         data = []
+        # TODO can be less than max_len if rtb or mw etc exceed value -  while max len
         for res_mut in mutate_mol(self.initial_data, max_replacements=self.max_gene_len, return_mol=True,
                             db_name=self.db_fragment, **kwargs):
-            data.append(self.get_isomermutation(parent_mol=self.initial_data, mol=res_mut[1]))
+            isomer_mol = self.get_add_isomermutation(parent_mol=self.initial_data, mol=res_mut[1])
+            if isomer_mol:
+                data.append(isomer_mol)
 
         return data
 
@@ -152,18 +178,17 @@ class GeneticAlgorithm(object):
         return child_1, child_2
 
     def mutate_function(self, individual, **kwargs):
-        """Reverse the bit of a random index in an individual."""
-        # todo generate a set and choose the best molecule from child - option and ?
+        """Mutate the bit of a random index in an individual."""
         mutate_index = self.random.randrange(len(individual))
         res_mut = list(mutate_mol(individual[mutate_index], return_mol=True, max_replacements=1,
                                   db_name=self.db_fragment, **kwargs))
         if res_mut:
-            isomer_mut_mol = self.get_isomermutation(parent_mol=individual[mutate_index], mol=res_mut[0][1])
+            isomer_mut_mol = self.get_add_isomermutation(parent_mol=individual[mutate_index], mol=res_mut[0][1])
             if isomer_mut_mol is not None:
+                if Chem.MolToSmiles(individual[mutate_index]) == Chem.MolToSmiles(isomer_mut_mol):
+                    return None, None
                 return mutate_index, isomer_mut_mol
-
         return None, None
-        #     individual[mutate_index] = res_mut[0][1]
 
 
     def random_selection(self, population):
@@ -203,8 +228,7 @@ class GeneticAlgorithm(object):
         """Sort the population by fitness according to the order defined by
         maximise_fitness.
         """
-        self.current_generation.sort(
-            key=attrgetter('fitness'), reverse=self.maximise_fitness)
+        self.current_generation.sort(key=attrgetter('fitness'), reverse=self.maximise_fitness)
 
     def create_new_population(self, **kwargs):
         """Create a new population using the genetic operators (selection,
@@ -220,17 +244,19 @@ class GeneticAlgorithm(object):
 
             child_1, child_2 = parent_1, parent_2
             child_1.fitness, child_2.fitness = 0, 0
+            child_1.mutation, child_2.mutation = None, None
+            child_1.mutation_position, child_2.mutation_position = None, None
+            child_1.mutation_accepted, child_2.mutation_accepted = False, False
 
             can_crossover = self.random.random() < self.crossover_probability
             can_mutate = self.random.random() < self.mutation_probability
 
             if can_crossover:
-                child_1.genes, child_2.genes = self.crossover_function(
-                    parent_1.genes, parent_2.genes)
+                child_1.genes, child_2.genes = self.crossover_function(parent_1.genes, parent_2.genes)
 
             if can_mutate:
-                child_1.mut_position, child_1.mutation = self.mutate_function(child_1.genes, **kwargs)
-                child_2.mut_position, child_2.mutation = self.mutate_function(child_2.genes, **kwargs)
+                child_1.mutation_position, child_1.mutation = self.mutate_function(child_1.genes, **kwargs)
+                child_2.mutation_position, child_2.mutation = self.mutate_function(child_2.genes, **kwargs)
 
             new_population.append(child_1)
             if len(new_population) < self.population_size:
@@ -238,10 +264,11 @@ class GeneticAlgorithm(object):
 
         if self.elitism:
             new_population[0] = elite
+            new_population[0].mutation, new_population[0].mutation_position, new_population[0].mutation_accepted = None, None, False
 
         self._make_docking()
-        self._accept_mutation(new_population)
         self.current_generation = new_population
+        self._accept_mutation()
 
     def create_first_generation(self, **kwargs):
         """Create the first population, calculate the population's fitness and
@@ -265,7 +292,7 @@ class GeneticAlgorithm(object):
         self.calculate_population_fitness()
         self.rank_population()
         if self.verbose:
-            print("Fitness: %f" % self.best_individual()[0])
+            sys.stdout.write("Fitness: %f\n" % self.best_individual()[0])
 
     def run(self, **kwargs):
         """Run (solve) the Genetic Algorithm."""
@@ -295,8 +322,9 @@ class Chromosome(object):
         """Initialise the Chromosome."""
         self.genes = genes
         self.fitness = 0
-        self.mut_position = None
+        self.mutation_position = None
         self.mutation = None
+        self.mutation_accepted = False
 
     def __repr__(self):
         """Return initialised Chromosome representation in human readable form.
@@ -304,11 +332,7 @@ class Chromosome(object):
         return repr((self.fitness, self.genes))
 
 
-def fitness1(gene):
-    sum_MWt = sum([MolWt(member) for member in gene])
-    return sum_MWt
-
-
+import traceback
 def main():
     out_db = 'mutation_procedure.db'
     input_data = Chem.MolFromSmiles('CC(=O)OC1=CC=CC=C1C(=O)O')
@@ -316,17 +340,32 @@ def main():
     grow.create_db(out_db)
     grow.insert_starting_structures_to_db('test/smi.smi', out_db, None)
 
-    a = GeneticAlgorithm(initial_data=input_data,
-                     out_db=out_db,
-                     protein_pdbqt = 'test/protein.pdbqt',
-                     protein_setup = 'test/config.txt',
-                     protonation=True,
-                     population_size=2, generations=3, crossover_probability=0.8,
-                     mutation_probability=0.9, elitism=True, maximise_fitness=False, max_gene_len=3,
-                     random_state=None, verbose=True, ncpu=6,
-                     db_name='replacements_sa2_f5.db')
-    a.run()
+    try:
+        a = GeneticAlgorithm(initial_data=input_data,
+                         out_db=out_db,
+                         protein_pdbqt = 'test/protein.pdbqt',
+                         protein_setup = 'test/config.txt',
+                         protonation=True,
+                         population_size=4, generations=5, crossover_probability=0.8,
+                         mutation_probability=0.9, elitism=True, maximise_fitness=False, max_gene_len=3,
+                         random_state=None, verbose=True, ncpu=3,
+                         db_name='replacements_sa2_f5.db')
+        a.run()
+        return a
+    except Exception:
+        traceback.print_exc()
+        print(a.current_generation)
+        return a
+
+
+def check_mutation(a):
+    for n, indiv in enumerate(a.current_generation):
+        print('***', n, indiv.mutation_accepted)
+        if indiv.mutation_accepted:
+            print(Chem.MolToSmiles(indiv.mutation), Chem.MolToSmiles(indiv.genes[indiv.mutation_position]))
+            if Chem.MolToSmiles(indiv.mutation) == Chem.MolToSmiles(indiv.genes[indiv.mutation_position]):
+                print('Correct')
 
 
 if __name__ == '__main__':
-    main()
+    a=main()
