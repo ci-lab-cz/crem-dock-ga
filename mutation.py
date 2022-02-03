@@ -13,15 +13,14 @@ import sys
 
 
 class GeneticAlgorithm(object):
-    def __init__(self, initial_data, out_db, db_name,
+    def __init__(self, out_db, db_name,
                  protein_pdbqt, protein_setup, mw=450, rmsd=2, rtb=4, logp=6, use_dask=False,
                  population_size=50, generations=10, crossover_probability=0.8,
                  mutation_probability=0.9, elitism=True, maximise_fitness=False, max_gene_len=5,
                  protonation=True, plif_list=None, plif_protein=None, plif_cutoff=1, prefix=None,
                  ncpu=1, verbose=False, random_state=None):
         """Instantiate the Genetic Algorithm.
-        :param initial_data: input data to the Genetic Algorithm
-        :type initial_data: list of objects
+        :param  out_db:
         :param db_name: path to DB file with fragment replacements
         :param int population_size: size of population
         :param int generations: number of generations to evolve
@@ -35,7 +34,7 @@ class GeneticAlgorithm(object):
         :param int: random seed. defaults to None
         """
 
-        self.initial_data = initial_data
+        self.initial_data = None
         self.db_fragment = db_name
         self.out_db = out_db
 
@@ -54,7 +53,7 @@ class GeneticAlgorithm(object):
         self.n_mol = 0
 
         self.tournament_size = self.population_size // 10
-        self.selection_function = self.tournament_selection
+        self.selection_function = self.__tournament_selection
 
         self.protein_pdbqt = protein_pdbqt
         self.protein_setup = protein_setup
@@ -93,7 +92,29 @@ class GeneticAlgorithm(object):
         '''
         return 1 / (1 + math.exp(-x))
 
-    def _add_isomermutation(self, data):
+    def __get_smimolfromdb(self, mol_ids):
+        cur = self._conn.cursor()
+        sql = f'SELECT id, smi, protected_user_canon_ids FROM mols WHERE id IN ({",".join("?" * len(mol_ids))})'
+        mols = []
+        for items in cur.execute(sql, mol_ids):
+            m = Chem.MolFromSmiles(items[1])
+            if not m:
+                continue
+            m.SetProp('_Name', items[0])
+            if len(items) > 2 and items[2] is not None:
+                m.SetProp('protected_user_canon_ids', items[2])
+            m = Chem.AddHs(m)
+            mols.append(m)
+        cur.close()
+        return mols
+
+
+    def __add_isomer_mutation2db(self, data):
+        '''
+        add mutation data to db
+        :param data:
+        :return:
+        '''
         # split into 2 func for clean code (optimal merge add and get)
         grow.insert_db(self._conn, data)
 
@@ -114,7 +135,8 @@ class GeneticAlgorithm(object):
             self.n_mol += 1
             isomer_mol = Chem.MolFromSmiles(data[0][2])
             isomer_mol.SetProp('_Name', str(data[0][0]))
-            self._add_isomermutation(data)
+            isomer_mol.SetProp('protected_user_canon_ids', str(data[0][14]))
+            self.__add_isomer_mutation2db(data)
             return isomer_mol
         else:
             return None
@@ -183,14 +205,19 @@ class GeneticAlgorithm(object):
     def __mutate_function(self, individual, **kwargs):
         """Mutate the bit of a random index in an individual."""
         mutate_index = self.random.randrange(len(individual))
-        res_mut = list(mutate_mol(individual[mutate_index], return_mol=True, max_replacements=1,
-                                  db_name=self.db_fragment, **kwargs))
+        mutated_mol = Chem.AddHs(individual[mutate_index])
+        if mutated_mol.HasProp('protected_user_canon_ids'):
+            protected_ids = grow.get_atom_idxs_for_canon(mol=mutated_mol, canon_idxs=list(map(int, mutated_mol.GetProp('protected_user_canon_ids').split(','))))
+        else:
+            protected_ids = []
+        #TODO check ncpu =1 ?
+        res_mut = list(mutate_mol(mutated_mol,  protected_ids=protected_ids, return_mol=True, max_replacements=1,
+                                  ncores=self.ncpu, db_name=self.db_fragment, **kwargs))
         if res_mut:
-            isomer_mut_mol = self.get_add_isomermutation(parent_mol=individual[mutate_index], mol=res_mut[0][1])
+            isomer_mut_mol = self.__get_add_isomermutation(parent_mol=mutated_mol, mol=res_mut[0][1])
             if isomer_mut_mol is not None:
-                if Chem.MolToSmiles(individual[mutate_index]) == Chem.MolToSmiles(isomer_mut_mol):
-                    return None, None
-                return mutate_index, isomer_mut_mol
+                if Chem.MolToSmiles(Chem.RemoveHs(individual[mutate_index])) != Chem.MolToSmiles(Chem.RemoveHs(isomer_mut_mol)):
+                    return mutate_index, isomer_mut_mol
         return None, None
 
 
@@ -209,12 +236,35 @@ class GeneticAlgorithm(object):
             key=attrgetter('fitness'), reverse=self.maximise_fitness)
         return members[0]
 
-    def create_initial_population(self, **kwargs):
+    def __create_individual(self, **kwargs):
+        """Create a candidate solution representation.
+        e.g. for a bit array representation:
+        :param seed_data: input data to the Genetic Algorithm
+        :type seed_data: list of objects
+        :returns: candidate solution representation as a list
+        """
+        data = []
+        # TODO can be less than max_len if rtb or mw etc exceed value -  while max len
+        if self.initial_data.HasProp('protected_user_canon_ids'):
+            protected_ids = grow.get_atom_idxs_for_canon(mol=self.initial_data, canon_idxs=list(map(int, self.initial_data.GetProp('protected_user_canon_ids').split(','))))
+        else:
+            protected_ids = []
+        for res_mut in mutate_mol(self.initial_data, protected_ids=protected_ids,
+                                  max_replacements=self.max_gene_len, return_mol=True,
+                                  db_name=self.db_fragment, **kwargs):
+            isomer_mol = self.__get_add_isomermutation(parent_mol=self.initial_data, mol=res_mut[1])
+
+            if isomer_mol:
+                data.append(isomer_mol)
+
+        return data
+
+    def __create_initial_population(self, **kwargs):
         """Create members of the first population randomly.
         """
         initial_population = []
-        for _ in range(self.population_size):
-            gene = self.create_individual(**kwargs)
+        for n in range(self.population_size):
+            gene = self.__create_individual(**kwargs)
             individual = Chromosome(gene)
             initial_population.append(individual)
         self.current_generation = initial_population
@@ -225,7 +275,6 @@ class GeneticAlgorithm(object):
         """
         for individual in self.current_generation:
             individual.fitness = self.fitness_function(individual.genes)
-
 
     def rank_population(self):
         """Sort the population by fitness according to the order defined by
@@ -258,8 +307,8 @@ class GeneticAlgorithm(object):
                 child_1.genes, child_2.genes = self.__crossover_function(parent_1.genes, parent_2.genes)
 
             if can_mutate:
-                child_1.mutation_position, child_1.mutation = self.mutate_function(child_1.genes, **kwargs)
-                child_2.mutation_position, child_2.mutation = self.mutate_function(child_2.genes, **kwargs)
+                child_1.mutation_position, child_1.mutation = self.__mutate_function(child_1.genes, **kwargs)
+                child_2.mutation_position, child_2.mutation = self.__mutate_function(child_2.genes, **kwargs)
 
             new_population.append(child_1)
             if len(new_population) < self.population_size:
@@ -269,20 +318,22 @@ class GeneticAlgorithm(object):
             new_population[0] = elite
             new_population[0].mutation, new_population[0].mutation_position, new_population[0].mutation_accepted = None, None, False
 
-        self._make_docking()
+        self.__make_docking()
         self.current_generation = new_population
-        self._accept_mutation()
+        self.__accept_mutation()
 
     def __create_first_generation(self, **kwargs):
         """Create the first population, calculate the population's fitness and
         rank the population by fitness according to the order specified.
         """
-        # dock init data
-        self._make_docking()
+        # dock init molecule
+        self.__make_docking()
+        #iteration 0 (iteration-1) to get initial molecule
+        self.initial_data = self.__get_smimolfromdb(mol_ids=list(grow.get_docked_mol_ids(self._conn, iteration=1)))[0]
 
         self.n_iteration = 1
-        self.create_initial_population(**kwargs)
-        self._make_docking()
+        self.__create_initial_population(**kwargs)
+        self.__make_docking()
 
         self.calculate_population_fitness()
         self.rank_population()
@@ -291,7 +342,7 @@ class GeneticAlgorithm(object):
         """Create subsequent populations, calculate the population fitness and
         rank the population by fitness in the order specified.
         """
-        self.create_new_population(**kwargs)
+        self.__create_new_population(**kwargs)
         self.calculate_population_fitness()
         self.rank_population()
         if self.verbose:
@@ -299,7 +350,7 @@ class GeneticAlgorithm(object):
 
     def run(self, **kwargs):
         """Run (solve) the Genetic Algorithm."""
-        self.create_first_generation(**kwargs)
+        self.__create_first_generation(**kwargs)
 
         for self.n_iteration in range(2, self.generations+2):
             self.create_next_generation(**kwargs)
@@ -338,37 +389,25 @@ class Chromosome(object):
 import traceback
 def main():
     out_db = 'mutation_procedure.db'
-    input_data = Chem.MolFromSmiles('CC(=O)OC1=CC=CC=C1C(=O)O')
-    input_data.SetProp('_Name', 'd1')
     grow.create_db(out_db)
-    grow.insert_starting_structures_to_db('test/smi.smi', out_db, None)
-
+    # Future: charged molecule - neutralize - neutralized
+    grow.insert_starting_structures_to_db('test/protected_ids/aspirin.sdf', out_db, None)
+# todo generations =1 instead of now 2 runs
     try:
-        a = GeneticAlgorithm(initial_data=input_data,
-                         out_db=out_db,
-                         protein_pdbqt = 'test/protein.pdbqt',
-                         protein_setup = 'test/config.txt',
+        g = GeneticAlgorithm(out_db=out_db,
+                         protein_pdbqt='test/protein.pdbqt',
+                         protein_setup='test/config.txt',
                          protonation=True,
-                         population_size=4, generations=5, crossover_probability=0.8,
+                         population_size=4, generations=3, crossover_probability=0.8,
                          mutation_probability=0.9, elitism=True, maximise_fitness=False, max_gene_len=3,
                          random_state=None, verbose=True, ncpu=3,
                          db_name='replacements_sa2_f5.db')
-        a.run()
-        return a
+        g.run()
+        return g
     except Exception:
         traceback.print_exc()
-        print(a.current_generation)
-        return a
-
-
-def check_mutation(a):
-    for n, indiv in enumerate(a.current_generation):
-        print('***', n, indiv.mutation_accepted)
-        if indiv.mutation_accepted:
-            print(Chem.MolToSmiles(indiv.mutation), Chem.MolToSmiles(indiv.genes[indiv.mutation_position]))
-            if Chem.MolToSmiles(indiv.mutation) == Chem.MolToSmiles(indiv.genes[indiv.mutation_position]):
-                print('Correct')
-
+        print(g.current_generation)
+        return g
 
 if __name__ == '__main__':
-    a=main()
+    g = main()
