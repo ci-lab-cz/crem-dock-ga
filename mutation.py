@@ -76,20 +76,34 @@ class GeneticAlgorithm(object):
 
 
     def fitness_function(self, genes):
-        terms_genes_list = np.array(self._get_terms4mol(genes, self.fitness_equation.keys()))
+        '''
+        fitness value for individual
+        :param genes: list of mol object
+        :return:
+        '''
+        terms_genes_list = np.array(self.__get_terms4mol(genes, self.fitness_equation.keys()))
         sum_terms = terms_genes_list.sum(axis=0)
         fitness_score = round(sum([v*sum_terms[n] for n, v in enumerate(self.fitness_equation.values())])/len(genes), 3)
         return fitness_score
 
     @staticmethod
     def __sigmoid(x):
+        '''
+        sigmoid activation function
+        '''
         return 1 / (1 + math.exp(-x))
 
     def _add_isomermutation(self, data):
         # split into 2 func for clean code (optimal merge add and get)
         grow.insert_db(self._conn, data)
 
-    def get_add_isomermutation(self, parent_mol, mol):
+    def __get_add_isomermutation(self, parent_mol, mol):
+        '''
+        get random isomer for mutation and add it to db
+        :param parent_mol:
+        :param mol:
+        :return:
+        '''
         # get 1 isomer and save it to chromosome
         data = grow.prep_data_for_insert(parent_mol, mol, n=self.n_mol,
                                          iteration=self.n_iteration,
@@ -106,9 +120,9 @@ class GeneticAlgorithm(object):
             return None
 
 
-    def _get_terms4mol(self, mols, terms):
+    def __get_terms4mol(self, mols, terms):
         '''
-
+        get fitness terms from db
         :param mols:
         :param terms:
         :return: np.array has format like [(gene1_term1, gene1_term2..), (geneN_terms)]
@@ -119,8 +133,10 @@ class GeneticAlgorithm(object):
         cur.close()
         return terms_list
 
-
-    def _make_docking(self):
+    def __make_docking(self):
+        '''
+        Protonate, make docking and update db
+        '''
         if self.protonation:
             grow.add_protonation(conn=self._conn)
 
@@ -130,14 +146,19 @@ class GeneticAlgorithm(object):
         grow.update_db(self._conn, plif_ref=self.plif_list, plif_protein_fname=self.plif_protein, ncpu=self.ncpu)
 
 
-    def _accept_mutation(self, ev_term='docking_score'):
+    def __accept_mutation(self, ev_term='docking_score'):
+        '''
+        rather accept good mutations than bad using sigmoid activation function
+        :param ev_term:
+        :return:
+        '''
         for n in range(1, len(self.current_generation)):
             individual = self.current_generation[n]
             mutation, mutation_position = individual.mutation, individual.mutation_position
             if mutation is None:
                 continue
             mutated_member = individual.genes[individual.mutation_position]
-            terms = dict(self._get_terms4mol([mutated_member, mutation], terms=['smi', ev_term]))
+            terms = dict(self.__get_terms4mol([mutated_member, mutation], terms=['smi', ev_term]))
             activate_value = round(self.__sigmoid((terms[Chem.MolToSmiles(mutated_member)] - terms[Chem.MolToSmiles(mutation)])), 2)
             # if can accept
             # TODO if mutation too good - better accept it? random until 0.8, or more iteration higher threshold
@@ -148,25 +169,7 @@ class GeneticAlgorithm(object):
                 self.current_generation[n].genes[individual.mutation_position] = mutation
 
 
-    def create_individual(self, **kwargs):
-        """Create a candidate solution representation.
-        e.g. for a bit array representation:
-        :param seed_data: input data to the Genetic Algorithm
-        :type seed_data: list of objects
-        :returns: candidate solution representation as a list
-        """
-        data = []
-        # TODO can be less than max_len if rtb or mw etc exceed value -  while max len
-        for res_mut in mutate_mol(self.initial_data, max_replacements=self.max_gene_len, return_mol=True,
-                            db_name=self.db_fragment, **kwargs):
-            isomer_mol = self.get_add_isomermutation(parent_mol=self.initial_data, mol=res_mut[1])
-            if isomer_mol:
-                data.append(isomer_mol)
-
-        return data
-
-
-    def crossover_function(self, parent_1, parent_2):
+    def __crossover_function(self, parent_1, parent_2):
         """Crossover (mate) two parents to produce two children.
         :param parent_1: candidate solution representation (list)
         :param parent_2: candidate solution representation (list)
@@ -177,7 +180,7 @@ class GeneticAlgorithm(object):
         child_2 = parent_2[:index] + parent_1[index:]
         return child_1, child_2
 
-    def mutate_function(self, individual, **kwargs):
+    def __mutate_function(self, individual, **kwargs):
         """Mutate the bit of a random index in an individual."""
         mutate_index = self.random.randrange(len(individual))
         res_mut = list(mutate_mol(individual[mutate_index], return_mol=True, max_replacements=1,
@@ -191,11 +194,11 @@ class GeneticAlgorithm(object):
         return None, None
 
 
-    def random_selection(self, population):
+    def __random_selection(self, population):
         """Select and return a random member of the population."""
         return self.random.choice(population)
 
-    def tournament_selection(self, population):
+    def __tournament_selection(self, population):
         """Select a random number of individuals from the population and
         return the fittest member of them all.
         """
@@ -230,7 +233,7 @@ class GeneticAlgorithm(object):
         """
         self.current_generation.sort(key=attrgetter('fitness'), reverse=self.maximise_fitness)
 
-    def create_new_population(self, **kwargs):
+    def __create_new_population(self, **kwargs):
         """Create a new population using the genetic operators (selection,
         crossover, and mutation) supplied.
         """
@@ -252,7 +255,7 @@ class GeneticAlgorithm(object):
             can_mutate = self.random.random() < self.mutation_probability
 
             if can_crossover:
-                child_1.genes, child_2.genes = self.crossover_function(parent_1.genes, parent_2.genes)
+                child_1.genes, child_2.genes = self.__crossover_function(parent_1.genes, parent_2.genes)
 
             if can_mutate:
                 child_1.mutation_position, child_1.mutation = self.mutate_function(child_1.genes, **kwargs)
@@ -270,7 +273,7 @@ class GeneticAlgorithm(object):
         self.current_generation = new_population
         self._accept_mutation()
 
-    def create_first_generation(self, **kwargs):
+    def __create_first_generation(self, **kwargs):
         """Create the first population, calculate the population's fitness and
         rank the population by fitness according to the order specified.
         """
