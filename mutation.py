@@ -202,7 +202,7 @@ class GeneticAlgorithm(object):
         child_2 = parent_2[:index] + parent_1[index:]
         return child_1, child_2
 
-    def __mutate_function(self, individual, **kwargs):
+    def __mutate_function(self, individual, max_attempt=10, **kwargs):
         """Mutate the bit of a random index in an individual."""
         mutate_index = self.random.randrange(len(individual))
         mutated_mol = Chem.AddHs(individual[mutate_index])
@@ -210,14 +210,15 @@ class GeneticAlgorithm(object):
             protected_ids = grow.get_atom_idxs_for_canon(mol=mutated_mol, canon_idxs=list(map(int, mutated_mol.GetProp('protected_user_canon_ids').split(','))))
         else:
             protected_ids = []
-        #TODO check ncpu =1 ?
-        res_mut = list(mutate_mol(mutated_mol,  protected_ids=protected_ids, return_mol=True, max_replacements=1,
-                                  ncores=self.ncpu, db_name=self.db_fragment, **kwargs))
-        if res_mut:
-            isomer_mut_mol = self.__get_add_isomermutation(parent_mol=mutated_mol, mol=res_mut[0][1])
-            if isomer_mut_mol is not None:
-                if Chem.MolToSmiles(Chem.RemoveHs(individual[mutate_index])) != Chem.MolToSmiles(Chem.RemoveHs(isomer_mut_mol)):
+        # try max_attempt time until new mutation with proper MW, RTB, LogP would be found
+        for _ in range(max_attempt):
+            res_mut = list(mutate_mol(mutated_mol,  protected_ids=protected_ids, return_mol=True, max_replacements=1,
+                                      ncores=self.ncpu, db_name=self.db_fragment, **kwargs))
+            if res_mut:
+                isomer_mut_mol = self.__get_add_isomermutation(parent_mol=mutated_mol, mol=res_mut[0][1])
+                if isomer_mut_mol is not None:
                     return mutate_index, isomer_mut_mol
+
         return None, None
 
 
