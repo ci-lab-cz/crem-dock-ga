@@ -13,7 +13,7 @@ import sys
 
 
 class GeneticAlgorithm(object):
-    def __init__(self, out_db, db_name,
+    def __init__(self, out_db, db_name, fitness_function,
                  protein_pdbqt, protein_setup, mw=450, rmsd=2, rtb=4, logp=6, use_dask=False,
                  population_size=50, generations=10, crossover_probability=0.8,
                  mutation_probability=0.9, elitism=True, maximise_fitness=False, max_gene_len=5,
@@ -71,19 +71,7 @@ class GeneticAlgorithm(object):
         self.ncpu = ncpu
         self._conn = sqlite3.connect(out_db)
 
-        self.fitness_equation = OrderedDict({'mw': 0.1, 'rtb': 0.1, 'docking_score': 0.5, 'rmsd': 0.3})
-
-
-    def fitness_function(self, genes):
-        '''
-        fitness value for individual
-        :param genes: list of mol object
-        :return:
-        '''
-        terms_genes_list = np.array(self.__get_terms4mol(genes, self.fitness_equation.keys()))
-        sum_terms = terms_genes_list.sum(axis=0)
-        fitness_score = round(sum([v*sum_terms[n] for n, v in enumerate(self.fitness_equation.values())])/len(genes), 3)
-        return fitness_score
+        self.fitness_function = fitness_function
 
     @staticmethod
     def __sigmoid(x):
@@ -275,7 +263,7 @@ class GeneticAlgorithm(object):
         the supplied fitness_function.
         """
         for individual in self.current_generation:
-            individual.fitness = self.fitness_function(individual.genes)
+            individual.fitness = self.fitness_function(individual.genes, self.__get_terms4mol)
 
     def rank_population(self):
         """Sort the population by fitness according to the order defined by
@@ -388,6 +376,21 @@ class Chromosome(object):
 
 
 import traceback
+
+def fitness_func(genes, func_get_terms):
+    '''
+    fitness value for individual
+    :param genes: list of mol object
+    :return:
+    '''
+
+    fitness_equation = OrderedDict({'mw': 0.1, 'rtb': 0.1, 'docking_score': 0.5, 'rmsd': 0.3})
+
+    terms_genes_list = np.array(func_get_terms(genes, fitness_equation.keys()))
+    sum_terms = terms_genes_list.sum(axis=0)
+    fitness_score = round(sum([v * sum_terms[n] for n, v in enumerate(fitness_equation.values())]) / len(genes), 3)
+    return fitness_score
+
 def main():
     out_db = 'mutation_procedure.db'
     grow.create_db(out_db)
@@ -402,7 +405,7 @@ def main():
                          population_size=4, generations=3, crossover_probability=0.8,
                          mutation_probability=0.9, elitism=True, maximise_fitness=False, max_gene_len=3,
                          random_state=None, verbose=True, ncpu=3,
-                         db_name='replacements_sa2_f5.db')
+                         db_name='replacements_sa2_f5.db', fitness_function= fitness_func)
         g.run()
         return g
     except Exception:
