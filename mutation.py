@@ -10,6 +10,7 @@ from collections import OrderedDict
 import numpy as np
 import math
 import sys
+import os
 
 
 class GeneticAlgorithm(object):
@@ -383,29 +384,35 @@ def fitness_func(genes, func_get_terms):
     :param genes: list of mol object
     :return:
     '''
+    def fitness_genes(terms):
+        e = 0.5
+        if terms[0] >= 0:
+            return 0
+        plif_sim_term = max(terms[1], e)
+        return terms[0]*plif_sim_term
 
-    fitness_equation = OrderedDict({'mw': 0.1, 'rtb': 0.1, 'docking_score': 0.5, 'rmsd': 0.3})
-
-    terms_genes_list = np.array(func_get_terms(genes, fitness_equation.keys()))
-    sum_terms = terms_genes_list.sum(axis=0)
-    fitness_score = round(sum([v * sum_terms[n] for n, v in enumerate(fitness_equation.values())]) / len(genes), 3)
-    return fitness_score
+    terms_genes_list = np.array(func_get_terms(genes, ['docking_score','plif_sim']))
+    fitness_score = np.median(list(map(fitness_genes, terms_genes_list)))
+    return round(fitness_score, 3)
 
 def main():
-    out_db = 'mutation_procedure.db'
+    work_path = 'test/plif/'
+    out_db = os.path.join(work_path, 'mutation_procedure.db')
     grow.create_db(out_db)
     # Future: charged molecule - neutralize - neutralized
     grow.insert_starting_structures_to_db('test/protected_ids/aspirin.sdf', out_db, None)
 # todo generations =1 instead of now 2 runs
     try:
         g = GeneticAlgorithm(out_db=out_db,
-                         protein_pdbqt='test/protein.pdbqt',
-                         protein_setup='test/config.txt',
+                         protein_pdbqt=os.path.join(work_path,'2btr_A.pdbqt'),
+                         protein_setup=os.path.join(work_path,'CDK2_A_2.txt'),
                          protonation=True,
-                         population_size=4, generations=3, crossover_probability=0.8,
+                         population_size=4, generations=5, crossover_probability=0.8,
                          mutation_probability=0.9, elitism=True, maximise_fitness=False, max_gene_len=3,
                          random_state=None, verbose=True, ncpu=3,
-                         db_name='replacements_sa2_f5.db', fitness_function= fitness_func)
+                         db_name='replacements_sa2_f5.db', fitness_function= fitness_func,
+                         plif_protein = os.path.join(work_path,'2btr_A_connect.pdb'),
+                         plif_list = ['leu83.ahbdonor','leu83.ahbacceptor'])
         g.run()
         return g
     except Exception:
