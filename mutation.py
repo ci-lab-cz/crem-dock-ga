@@ -187,6 +187,23 @@ class GeneticAlgorithm(object):
                 self.current_generation[n].mutation_accepted = True
                 self.current_generation[n].genes[individual.mutation_position] = mutation
 
+    def __renumber_chromosome_db(self):
+        cur = self._conn.cursor()
+        for n, individual in enumerate(self.current_generation):
+            id_list = ','.join([m.GetProp('_Name') for m in individual.genes])
+            cur.execute(fr"""INSERT OR REPLACE INTO zgenetics_iter (chromosome_id, chromosome_set) VAlUES({n},'{id_list}')""")
+        self._conn.commit()
+        cur.close()
+
+    #Log info
+    def __log_chromosome_db(self):
+        cur = self._conn.cursor()
+        for n, individual in enumerate(self.current_generation):
+            smi_list = ','.join([m.GetProp('__smi') for m in individual.genes])
+            cur.execute(fr"""INSERT OR REPLACE INTO zgenetics_log (iteration, chromosome_id, chromosome_set, fitness)
+                                VAlUES({self.n_iteration}, {n},'{smi_list}',{individual.fitness})""")
+        self._conn.commit()
+        cur.close()
 
     def __crossover_function(self, parent_1, parent_2):
         """Crossover (mate) two parents to produce two children.
@@ -266,6 +283,7 @@ class GeneticAlgorithm(object):
             individual = Chromosome(gene)
             initial_population.append(individual)
         self.current_generation = initial_population
+        self.__renumber_chromosome_db()
 
     def calculate_population_fitness(self):
         """Calculate the fitness of every member of the given population using
@@ -273,6 +291,8 @@ class GeneticAlgorithm(object):
         """
         for individual in self.current_generation:
             individual.fitness = self.fitness_function(individual.genes, self.__get_terms4mol)
+
+        self.__log_chromosome_db()
 
     def rank_population(self):
         """Sort the population by fitness according to the order defined by
@@ -319,6 +339,7 @@ class GeneticAlgorithm(object):
         self.__make_docking()
         self.current_generation = new_population
         self.__accept_mutation()
+        self.__renumber_chromosome_db()
 
     def __create_first_generation(self, **kwargs):
         """Create the first population, calculate the population's fitness and

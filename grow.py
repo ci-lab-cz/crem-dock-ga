@@ -552,6 +552,20 @@ def create_db(fname):
              time TEXT,
              duplicate TEXT
             )""")
+
+    cur.execute("""CREATE TABLE IF NOT EXISTS zgenetics_iter
+            (
+              chromosome_id INTEGER PRIMARY KEY,
+              chromosome_set TEXT
+            )""")
+
+    cur.execute("""CREATE TABLE IF NOT EXISTS zgenetics_log
+                (
+                 iteration INTEGER,
+                 chromosome_id INTEGER,
+                 chromosome_set TEXT,
+                 fitness REAL
+                )""")
     conn.commit()
     conn.close()
 
