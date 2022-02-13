@@ -173,19 +173,16 @@ class GeneticAlgorithm(object):
         '''
         for n in range(1, len(self.current_generation)):
             individual = self.current_generation[n]
-            mutation, mutation_position = individual.mutation, individual.mutation_position
-            if mutation is None:
-                continue
-            mutated_member = individual.genes[individual.mutation_position]
-            terms = dict(self.__get_terms4mol([mutated_member, mutation], terms=['smi', ev_term]))
-            activate_value = round(self.__sigmoid((terms[Chem.MolToSmiles(mutated_member)] - terms[Chem.MolToSmiles(mutation)])), 2)
-            # if can accept
-            # TODO if mutation too good - better accept it? random until 0.8, or more iteration higher threshold
-            if self.random.random() < activate_value:
-                if self.verbose:
-                    sys.stdout.write(f'Accepted mutation activation value: {activate_value}\n')
-                self.current_generation[n].mutation_accepted = True
-                self.current_generation[n].genes[individual.mutation_position] = mutation
+            for mutation_position, mutation in individual.mutation:
+                mutated_member = individual.genes[mutation_position]
+                terms = dict(self.__get_terms4mol([mutated_member, mutation], terms=['smi', ev_term]))
+                activate_value = round(self.__sigmoid((terms[Chem.MolToSmiles(mutated_member)] - terms[Chem.MolToSmiles(mutation)])), 2)
+                # if can accept
+                # TODO if mutation too good - better accept it? random until 0.8, or more iteration higher threshold
+                if self.random.random() < activate_value:
+                    if self.verbose:
+                        sys.stdout.write(f'Accepted mutation activation value: {activate_value}\n')
+                    self.current_generation[n].genes[mutation_position] = mutation
 
     def __renumber_chromosome_db(self):
         cur = self._conn.cursor()
@@ -231,9 +228,9 @@ class GeneticAlgorithm(object):
             if res_mut:
                 isomer_mut_mol = self.__get_add_isomermutation(parent_mol=mutated_mol, mol=res_mut[0][1])
                 if isomer_mut_mol is not None:
-                    return mutate_index, isomer_mut_mol
+                    return (mutate_index, isomer_mut_mol)
 
-        return None, None
+        return None
 
 
     def __random_selection(self, population):
@@ -309,6 +306,8 @@ class GeneticAlgorithm(object):
         selection = self.selection_function
 
         if self.elitism:
+            elite = copy.deepcopy(self.current_generation[0])
+            elite.mutation = []
             new_population.append(elite)
             new_population[0].mutation, new_population[0].mutation_position, new_population[0].mutation_accepted = None, None, False
 
@@ -318,9 +317,7 @@ class GeneticAlgorithm(object):
 
             child_1, child_2 = parent_1, parent_2
             child_1.fitness, child_2.fitness = 0, 0
-            child_1.mutation, child_2.mutation = None, None
-            child_1.mutation_position, child_2.mutation_position = None, None
-            child_1.mutation_accepted, child_2.mutation_accepted = False, False
+            child_1.mutation, child_2.mutation = [], []
 
             can_crossover = self.random.random() < self.crossover_probability
             can_mutate = self.random.random() < self.mutation_probability
@@ -329,8 +326,16 @@ class GeneticAlgorithm(object):
                 child_1.genes, child_2.genes = self.__crossover_function(parent_1.genes, parent_2.genes)
 
             if can_mutate:
-                child_1.mutation_position, child_1.mutation = self.__mutate_function(child_1.genes, **kwargs)
-                child_2.mutation_position, child_2.mutation = self.__mutate_function(child_2.genes, **kwargs)
+                part_mutated = round(self.random.random(), 1)
+                #self.random.uniform(0.1,0.5)
+                for n in range(round(part_mutated*len(child_1.genes))):
+                    # or return (None, None) and filter it later
+                    child1_mut = self.__mutate_function(child_1.genes, **kwargs)
+                    child2_mut = self.__mutate_function(child_2.genes, **kwargs)
+                    if child1_mut:
+                        child_1.mutation.append(child1_mut)
+                    if child2_mut:
+                        child_2.mutation.append(child2_mut)
 
             new_population.append(child_1)
             if len(new_population) < self.population_size:
@@ -395,9 +400,7 @@ class Chromosome(object):
         """Initialise the Chromosome."""
         self.genes = genes
         self.fitness = 0
-        self.mutation_position = None
-        self.mutation = None
-        self.mutation_accepted = False
+        self.mutation = []
 
     def __repr__(self):
         """Return initialised Chromosome representation in human readable form.
