@@ -452,7 +452,7 @@ def __grow_mol(mol, protein_xyz, max_mw, max_rtb, max_logp, h_dist_threshold=2, 
     mol = neutralize_atoms(Chem.RemoveHs(mol))
     protected_ids = []
     for a in mol.GetAtoms():
-        if a.HasProp('_tmp') and a.GetIntProp('_tmp'):
+        if a.HasProp('__tmp') and a.GetIntProp('__tmp'):
             protected_ids.append(a.GetIdx())
 
     # if protonation:
@@ -585,7 +585,7 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
             with open(fname) as f:
                 for i, line in enumerate(f):
                     tmp = line.strip().split()
-                    smi = tmp[0]
+                    smi = Chem.CanonSmiles(tmp[0])
                     name = tmp[1] if len(tmp) > 1 else '000-' + str(i).zfill(6)
                     mol_mw, mol_rtb, mol_logp, mol_qed = calc_properties(Chem.MolFromSmiles(smi))
                     data.append((f'{prefix}-{name}' if prefix else name,
@@ -958,6 +958,11 @@ def ranking_by_num_heavy_atoms_qed(conn, mol_ids):
 def tautomer_refinement(conn, ncpu):
     cur = conn.cursor()
     smiles_dict = dict(cur.execute("SELECT smi, id FROM mols WHERE iteration != 0"))
+
+    if not smiles_dict:
+        sys.stderr.write('There are no molecules in database after growing\n')
+        return False
+
     smiles, mol_ids = zip(*iter(smiles_dict.items()))
 
     with tempfile.NamedTemporaryFile(suffix='.smi', mode='w', encoding='utf-8') as tmp:
@@ -975,21 +980,24 @@ def tautomer_refinement(conn, ncpu):
         canonical_smiles = [x for x in p.map(Chem.CanonSmiles, stable_tautomers)]
     data = [(id_, canon_smi) for smi, canon_smi, id_ in zip(smiles, canonical_smiles, mol_ids)
                      if smi != canon_smi]
-
     if data:
         cols = ['id', 'smi']
         insert_db(conn, data, cols, table_name='tautomers')
 
-    cur.execute("""UPDATE tautomers
-                       SET 
-                          docking_score = mols.docking_score,
-                          duplicate = mols.id
-                       FROM
-                          mols
-                       WHERE
-                           mols.smi = tautomers.smi
-                    """)
-    conn.commit()
+        cur.execute("""UPDATE tautomers
+                           SET 
+                              docking_score = mols.docking_score,
+                              duplicate = mols.id
+                           FROM
+                              mols
+                           WHERE
+                               mols.smi = tautomers.smi
+                        """)
+        conn.commit()
+        return True
+    else:
+        return False
+
 
 def make_iteration(dbname, iteration, protein_pdbqt, protein_setup, ntop, nclust, mw, rmsd, rtb, logp, alg_type,
                    ranking_func, ncpu, protonation, make_docking=True, use_dask=False, plif_list=None,
@@ -1051,12 +1059,13 @@ def make_iteration(dbname, iteration, protein_pdbqt, protein_setup, ntop, nclust
     else:
         sys.stderr.write('Growth has stopped\n')
         conn = sqlite3.connect(dbname)
-        tautomer_refinement(conn=conn, ncpu=ncpu)
-        if protonation:
-            add_protonation(conn=conn, table_name='tautomers')
-        Docking.iter_docking(dbname=dbname, table_name='tautomers', receptor_pdbqt_fname=protein_pdbqt, protein_setup=protein_setup,
+        check = tautomer_refinement(conn=conn, ncpu=ncpu)
+        if check:
+            if protonation:
+                add_protonation(conn=conn, table_name='tautomers')
+            Docking.iter_docking(dbname=dbname, table_name='tautomers', receptor_pdbqt_fname=protein_pdbqt, protein_setup=protein_setup,
                              protonation=protonation, use_dask=use_dask, ncpu=ncpu)
-        update_db(conn, plif_ref=plif_list, plif_protein_fname=plif_protein, ncpu=ncpu, table_name='tautomers')
+            update_db(conn, plif_ref=plif_list, plif_protein_fname=plif_protein, ncpu=ncpu, table_name='tautomers')
         return False
 
 

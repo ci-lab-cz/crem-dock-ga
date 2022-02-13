@@ -64,10 +64,16 @@ def ligand_preparation(smi):
         AllChem.UFFOptimizeMolecule(m, maxIters=100)
         return Chem.MolToMolBlock(m)
 
-    mol = Chem.MolFromSmiles(smi)
-    mol_conf_sdf = convert2mol(mol)
+    try:
+        mol = Chem.MolFromSmiles(smi)
+        mol_conf_sdf = convert2mol(mol)
+    except TypeError:
+        sys.stderr.write(f'incorrect SMILES {smi} for converting to molecule\n')
+        return None
+
     if mol_conf_sdf is None:
         return None
+
     mol_conf_pdbqt = mk_prepare_ligand_string(mol_conf_sdf,
                                               build_macrocycle=False,
                                               # can do it True, but there is some problem with >=7-chains mols
@@ -208,7 +214,7 @@ def iter_docking(dbname, table_name, receptor_pdbqt_fname, protein_setup, proton
             iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
             smiles_dict = dict(cur.execute(f"SELECT id, {smi_field_name} "
                                            f"FROM mols "
-                                           f"WHERE iteration = {iteration} AND docking_score IS NULL"))
+                                           f"WHERE iteration = {iteration} AND docking_score IS NULL AND {smi_field_name} !=''"))
         else:
             smiles_dict = dict(cur.execute(f"SELECT id, {smi_field_name} "
                                            f"FROM {table_name} "
