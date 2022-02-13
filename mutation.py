@@ -308,6 +308,10 @@ class GeneticAlgorithm(object):
         elite = copy.deepcopy(self.current_generation[0])
         selection = self.selection_function
 
+        if self.elitism:
+            new_population.append(elite)
+            new_population[0].mutation, new_population[0].mutation_position, new_population[0].mutation_accepted = None, None, False
+
         while len(new_population) < self.population_size:
             parent_1 = copy.deepcopy(selection(self.current_generation))
             parent_2 = copy.deepcopy(selection(self.current_generation))
@@ -331,10 +335,6 @@ class GeneticAlgorithm(object):
             new_population.append(child_1)
             if len(new_population) < self.population_size:
                 new_population.append(child_2)
-
-        if self.elitism:
-            new_population[0] = elite
-            new_population[0].mutation, new_population[0].mutation_position, new_population[0].mutation_accepted = None, None, False
 
         self.__make_docking()
         self.current_generation = new_population
