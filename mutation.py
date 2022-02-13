@@ -114,7 +114,7 @@ class GeneticAlgorithm(object):
         :param mol:
         :return:
         '''
-        # get 1 isomer and save it to chromosome
+        # check if MW, RTB, logP are not exceed if so get 1 isomer and save it to chromosome
         data = grow.prep_data_for_insert(parent_mol, mol, n=self.n_mol,
                                          iteration=self.n_iteration,
                                          rtb=self.rtb, mw=self.mw,
@@ -123,15 +123,23 @@ class GeneticAlgorithm(object):
         if data:
             self.n_mol += 1
             isomer_mol = Chem.MolFromSmiles(data[0][2])
-            isomer_mol.SetProp('_Name', str(data[0][0]))
+            isomer_mol.SetProp('__smi', data[0][2])
             isomer_mol.SetProp('protected_user_canon_ids', str(data[0][14]))
-            self.__add_isomer_mutation2db(data)
+
+            molid_prev_iter = self.__get_terms4mol([isomer_mol], ['id'], add_arg='limit 1')
+            if molid_prev_iter:
+                mol_id = molid_prev_iter[0][0]
+            else:
+                mol_id = data[0][0]
+                self.__add_isomer_mutation2db(data)
+
+            isomer_mol.SetProp('_Name', str(mol_id))
             return isomer_mol
         else:
             return None
 
 
-    def __get_terms4mol(self, mols, terms):
+    def __get_terms4mol(self, mols, terms, add_arg=None):
         '''
         get fitness terms from db
         :param mols:
@@ -139,8 +147,8 @@ class GeneticAlgorithm(object):
         :return: np.array has format like [(gene1_term1, gene1_term2..), (geneN_terms)]
         '''
         cur = self._conn.cursor()
-        terms_list = list(cur.execute(f"SELECT {', '.join(terms)} FROM mols WHERE smi IN ({','.join('?' * len(mols))})",
-                                      [Chem.MolToSmiles(Chem.RemoveHs(m), isomericSmiles=True) for m in mols]))
+        terms_list = list(cur.execute(f"SELECT {', '.join(terms)} FROM mols WHERE smi IN ({','.join('?' * len(mols))}) {add_arg if add_arg is not None else ''}",
+                                      [m.GetProp('__smi') for m in mols]))
         cur.close()
         return terms_list
 
