@@ -31,6 +31,8 @@ from rdkit.Chem import rdFMCS
 from scripts import Docking, plif
 from arg_types import cpu_type, filepath_type, similarity_value_type, str_lower_type
 
+import mutation
+
 
 def ranking_type(x):
     ranking_types = {1: ranking_by_docking_score,
@@ -1070,7 +1072,7 @@ def make_iteration(dbname, iteration, protein_pdbqt, protein_setup, ntop, nclust
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Fragment growing within binding pocket with Autodock Vina.',
+    parser = argparse.ArgumentParser(description='Fragment growing or mutation within binding pocket with Autodock Vina.',
                                      formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument('-i', '--input_frags', metavar='FILENAME', required=False, type=filepath_type,
                         help='SMILES file with input fragments or SDF file with 3D coordinates of pre-aligned input '
@@ -1091,9 +1093,9 @@ def main():
     parser.add_argument('--max_replacements', type=int, required=False, default=None,
                         help='the maximum number of randomly chosen replacements. Default: None (all replacements).')
     parser.add_argument('--min_atoms', default=1, type=int,
-                        help='the minimum number of atoms in the fragment which will replace H')
+                        help='the minimum number of atoms in the fragment which will replace H or will be mutated')
     parser.add_argument('--max_atoms', default=10, type=int,
-                        help='the maximum number of atoms in the fragment which will replace H')
+                        help='the maximum number of atoms in the fragment which will replace H or will be mutated')
     parser.add_argument('-p', '--protein', metavar='protein.pdbqt', required=True, type=filepath_type,
                         help='input PDBQT file with a prepared protein.')
     parser.add_argument('-s', '--protein_setup', metavar='protein.log', required=True, type=filepath_type,
@@ -1101,6 +1103,9 @@ def main():
     parser.add_argument('--no_protonation', action='store_true', default=False,
                         help='disable protonation of molecules before docking. Protonation requires installed '
                              'cxcalc chemaxon utility.')
+    parser.add_argument('-m','--mode',default='grow', choices=['grow', 'mutation'],
+                        help='Algorithm mode: grow or mutation')
+##*****************************GROW**********************************************************************************
     parser.add_argument('-t', '--algorithm', default=2, type=int, choices=[1, 2, 3, 4],
                         help='Grow: the number of the search algorithm: 1 - greedy search, 2 - deep clustering (if some '
                              'molecules from a cluster cannot be grown they will be replaced with new lower scored '
@@ -1116,6 +1121,24 @@ def main():
                              '2 - ranking based on docking scores and QED, '
                              '3 - ranking based on docking score/number heavy atoms of molecule,'
                              '4 - raking based on docking score/number heavy atoms of molecule and QED')
+#******************************Mutation**********************************************************************************
+    parser.add_argument('--population_size', type=int, default=20, required=False,
+                        help='Mutation: size of population')
+    parser.add_argument('--generations', type=int, default=5, required=False,
+                        help='Mutation:  number of generations to evolve')
+    parser.add_argument('--crossover_probability', type=int, default=0.7, required=False,
+                        help='Mutation:  probability of crossover operation')
+    parser.add_argument('--mutation_probability', type=int, default=0.8, required=False,
+                        help='Mutation: probability of mutation operation')
+    parser.add_argument('--elitism', action='store_true', default=False,
+                        help='Mutation: conserve the best fitted chromosome to the new population')
+    parser.add_argument('--gene_len', type=int, default=20, required=False,
+                        help='Mutation: maximum lengh of each gene')
+    parser.add_argument('--maximise_fitness', action='store_true', default=False,
+                        help='Mutation: to maximise fitness. Default: to minimize')
+#******************************General**********************************************************************************
+    parser.add_argument('--seed', type=int, default=None,
+                        help='Mutation: random seed for the genetics algorithm')
     parser.add_argument('--rmsd', type=float, default=2, required=False,
                         help='maximum allowed RMSD value relative to a parent compound to pass on the next iteration.')
     parser.add_argument('--mw', default=450, type=float,
@@ -1149,11 +1172,12 @@ def main():
 
     args = parser.parse_args()
 
-    if args.algorithm in [2, 3] and (args.nclust * args.ntop > 20):
-        sys.stderr.write('The number of clusters (nclust) and top scored molecules selected from each cluster (ntop) '
-                         'will result in selection on each iteration more than 20 molecules that may slower '
-                         'computations.\n')
-        sys.stderr.flush()
+    if args.mode == 'grow':
+        if args.algorithm in [2, 3] and (args.nclust * args.ntop > 20):
+            sys.stderr.write('The number of clusters (nclust) and top scored molecules selected from each cluster (ntop) '
+                             'will result in selection on each iteration more than 20 molecules that may slower '
+                             'computations.\n')
+            sys.stderr.flush()
 
     if args.plif is not None and (args.plif_protein is None or not os.path.isfile(args.plif_protein)):
         raise FileNotFoundError('PLIF pattern was specified but the protein file is missing or was not supplied. '
@@ -1199,27 +1223,43 @@ def main():
         with open(os.path.splitext(args.output)[0] + '.json', 'wt') as f:
             json.dump(vars(args), f, sort_keys=True, indent=2)
 
-        while True:
-            res = make_iteration(dbname=args.output, iteration=iteration, protein_pdbqt=args.protein,
-                                 protein_setup=args.protein_setup, ntop=args.ntop, nclust=args.nclust,
-                                 mw=args.mw, rmsd=args.rmsd, rtb=args.rtb, logp=args.logp, alg_type=args.algorithm,
-                                 ranking_func=ranking_type(args.ranking), ncpu=args.ncpu, make_docking=make_docking,
-                                 db_name=args.db, radius=args.radius, min_freq=args.min_freq, min_atoms=args.min_atoms,
-                                 max_atoms=args.max_atoms, max_replacements=args.max_replacements,
-                                 protonation=not args.no_protonation, use_dask=args.hostfile is not None,
-                                 plif_list=args.plif, plif_protein=args.plif_protein, plif_cutoff=args.plif_cutoff,
-                                 prefix=args.prefix)
-            make_docking = True
+        if args.mode == 'grow':
+            while True:
+                res = make_iteration(dbname=args.output, iteration=iteration, protein_pdbqt=args.protein,
+                                     protein_setup=args.protein_setup, ntop=args.ntop, nclust=args.nclust,
+                                     mw=args.mw, rmsd=args.rmsd, rtb=args.rtb, logp=args.logp, alg_type=args.algorithm,
+                                     ranking_func=ranking_type(args.ranking), ncpu=args.ncpu, make_docking=make_docking,
+                                     db_name=args.db, radius=args.radius, min_freq=args.min_freq, min_atoms=args.min_atoms,
+                                     max_atoms=args.max_atoms, max_replacements=args.max_replacements,
+                                     protonation=not args.no_protonation, use_dask=args.hostfile is not None,
+                                     plif_list=args.plif, plif_protein=args.plif_protein, plif_cutoff=args.plif_cutoff,
+                                     prefix=args.prefix)
+                make_docking = True
 
-            if res:
-                iteration += 1
-            else:
-                if iteration == 1:
-                    # 0 successful iteration for finally printing
-                    iteration = 0
-                break
+                if res:
+                    iteration += 1
+                else:
+                    if iteration == 1:
+                        # 0 successful iteration for finally printing
+                        iteration = 0
+                    break
+
+        elif args.mode == 'mutation':
+            g = mutation.GeneticAlgorithm(dbname=args.output, generations=args.generations, protein_pdbqt=args.protein,
+                                     protein_setup=args.protein_setup, population_size=args.population_size, elitism=args.elitism,
+                                     crossover_probability=args.crossover_probability, mutation_probability=args.mutation_probability,
+                                     maximise_fitness=args.maximise_fitness, max_gene_len=args.gene_len,
+                                     mw=args.mw, rmsd=args.rmsd, rtb=args.rtb, logp=args.logp,  verbose=True,
+                                     ncpu=args.ncpu, db_name=args.db,  seed=args.seed, prefix=args.prefix,
+                                     protonation=not args.no_protonation, use_dask=args.hostfile is not None,
+                                     plif_list=args.plif, plif_protein=args.plif_protein, plif_cutoff=args.plif_cutoff,
+                                     fitness_function=mutation.fitness_func)
+
+            g.run(radius=args.radius, min_freq=args.min_freq, min_size=args.min_atoms, max_size=args.max_atoms)
 
     finally:
+        if args.mode == 'mutation':
+            iteration = g.n_iteration
         if args.tmpdir is None:
             shutil.rmtree(tmpdir, ignore_errors=True)
         sys.stderr.write(f'{iteration} iterations were completed successfully\n')
