@@ -1179,6 +1179,15 @@ def main():
                              'computations.\n')
             sys.stderr.flush()
 
+        if args.tmpdir is None:
+            tmpdir = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(args.output)),
+                                                  ''.join(random.sample(string.ascii_lowercase, 6))))
+        else:
+            tmpdir = args.tmpdir
+        os.makedirs(tmpdir, exist_ok=True)
+
+    iteration = 1
+
     if args.plif is not None and (args.plif_protein is None or not os.path.isfile(args.plif_protein)):
         raise FileNotFoundError('PLIF pattern was specified but the protein file is missing or was not supplied. '
                                 'Calculation was aborted.')
@@ -1195,15 +1204,6 @@ def main():
             dask_client.upload_file(tmparchive + '.zip')
         finally:
             shutil.rmtree(tmpdir)
-
-    if args.tmpdir is None:
-        tmpdir = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(args.output)),
-                                              ''.join(random.sample(string.ascii_lowercase, 6))))
-    else:
-        tmpdir = args.tmpdir
-
-    os.makedirs(tmpdir, exist_ok=True)
-    iteration = 1
 
     # depending on input setup operations applied on the first iteration
     # input      make_docking & make_selection
@@ -1254,14 +1254,18 @@ def main():
                                      protonation=not args.no_protonation, use_dask=args.hostfile is not None,
                                      plif_list=args.plif, plif_protein=args.plif_protein, plif_cutoff=args.plif_cutoff,
                                      fitness_function=mutation.fitness_func)
+            if iteration != 1:
+                g.n_iteration = iteration-1
+                g.restore_chromosomes_fromdb()
 
             g.run(radius=args.radius, min_freq=args.min_freq, min_size=args.min_atoms, max_size=args.max_atoms)
 
     finally:
-        if args.mode == 'mutation':
+        if args.mode == 'grow':
+            if args.tmpdir is None:
+                shutil.rmtree(tmpdir, ignore_errors=True)
+        elif args.mode == 'mutation':
             iteration = g.n_iteration
-        if args.tmpdir is None:
-            shutil.rmtree(tmpdir, ignore_errors=True)
         sys.stderr.write(f'{iteration} iterations were completed successfully\n')
 
 

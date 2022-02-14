@@ -75,6 +75,22 @@ class GeneticAlgorithm(object):
 
         self.fitness_function = fitness_function
 
+
+    def restore_chromosomes_fromdb(self):
+        cur = self._conn.cursor()
+        res = list(cur.execute("SELECT * FROM zgenetics_iter"))
+        current_population = []
+
+        for n_chrom, mol_ids in res:
+            gene = self.__get_smimolfromdb(mol_ids.split(','))
+            individual = Chromosome(gene)
+            current_population.append(individual)
+
+        self.current_generation = current_population
+        self.calculate_population_fitness()
+        self.rank_population()
+
+
     @staticmethod
     def __sigmoid(x):
         """
@@ -94,6 +110,7 @@ class GeneticAlgorithm(object):
             if not m:
                 continue
             m.SetProp('_Name', items[0])
+            m.SetProp('__smi', items[1])
             if len(items) > 2 and items[2] is not None:
                 m.SetProp('protected_user_canon_ids', items[2])
             m = Chem.AddHs(m)
@@ -182,7 +199,7 @@ class GeneticAlgorithm(object):
                 mutated_member = individual.genes[mutation_position]
                 terms = dict(self.__get_terms4mol([mutated_member, mutation], terms=['smi', ev_term]))
                 activate_value = round(
-                    self.__sigmoid((terms[Chem.MolToSmiles(mutated_member)] - terms[Chem.MolToSmiles(mutation)])), 2)
+                    self.__sigmoid((terms[mutated_member.GetProp('__smi')] - terms[mutation.GetProp('__smi')])), 2)
                 # if can accept
                 # TODO if mutation too good - better accept it? random until 0.8, or more iteration higher threshold
                 if self.random.random() < activate_value:
@@ -376,13 +393,14 @@ class GeneticAlgorithm(object):
         self.calculate_population_fitness()
         self.rank_population()
         if self.verbose:
-            sys.stdout.write("Fitness: %f\n" % self.best_individual()[0])
+            sys.stdout.write("Iteration: {0}. Fitness: {1}\n".format(self.n_iteration, self.best_individual()[0]))
 
     def run(self, **kwargs):
         """Run (solve) the Genetic Algorithm."""
-        self.__create_first_generation(**kwargs)
+        if self.n_iteration == 0:
+            self.__create_first_generation(**kwargs)
 
-        for self.n_iteration in range(2, self.generations + 1):
+        for self.n_iteration in range(self.n_iteration+1, self.generations + 1):
             self.create_next_generation(**kwargs)
 
     def best_individual(self):
