@@ -382,7 +382,7 @@ class GeneticAlgorithm(object):
         """Run (solve) the Genetic Algorithm."""
         self.__create_first_generation(**kwargs)
 
-        for self.n_iteration in range(2, self.generations + 2):
+        for self.n_iteration in range(2, self.generations + 1):
             self.create_next_generation(**kwargs)
 
     def best_individual(self):
