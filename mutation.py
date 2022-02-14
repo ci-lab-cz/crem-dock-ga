@@ -295,7 +295,7 @@ class GeneticAlgorithm(object):
         the supplied fitness_function.
         """
         for individual in self.current_generation:
-            individual.fitness = self.fitness_function(individual.genes, self.__get_terms4mol)
+            individual.fitness = self.fitness_function(individual.genes, self._conn)
 
         self.__log_chromosome_db()
 
@@ -415,11 +415,11 @@ class Chromosome(object):
         return repr((self.fitness, self.genes))
 
 
-def fitness_func(genes, func_get_terms):
+def fitness_func(genes, conn):
     """
     fitness value for individual
     :param genes: list of mol object
-    :param func_get_terms: func __get_terms4mol from GeneticAlgorithm class
+    :param conn:  connection to out DB
     :return:
     """
 
@@ -430,6 +430,11 @@ def fitness_func(genes, func_get_terms):
             return 0
         return terms[0] * max(terms[1] if terms[1] is not None else 0, e)
 
-    terms_genes_list = np.array(func_get_terms(genes, ['docking_score', 'plif_sim']))
+    terms = ['docking_score', 'plif_sim']
+
+    cur = conn.cursor()
+    terms_genes_list= np.array(list(cur.execute(
+        f"SELECT {', '.join(terms)} FROM mols WHERE smi IN ({','.join('?' * len(genes))})", [m.GetProp('__smi') for m in genes])))
+
     fitness_score = np.median(list(map(fitness_genes, terms_genes_list)))
     return round(fitness_score, 3)
