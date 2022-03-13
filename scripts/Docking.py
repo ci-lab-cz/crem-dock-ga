@@ -106,7 +106,7 @@ def fix_pdbqt(pdbqt_block):
     return '\n'.join(pdbqt_fixed)
 
 
-def docking(ligands_pdbqt_string, receptor_pdbqt_fname, center, box_size, ncpu):
+def docking(ligands_pdbqt_string, receptor_pdbqt_fname, center, box_size, ncpu, score_only=False):
     '''
     :param ligands_pdbqt_string: str or list of strings
     :param receptor_pdbqt_fname:
@@ -119,6 +119,8 @@ def docking(ligands_pdbqt_string, receptor_pdbqt_fname, center, box_size, ncpu):
     v.set_receptor(rigid_pdbqt_filename=receptor_pdbqt_fname)
     v.set_ligand_from_string(ligands_pdbqt_string)
     v.compute_vina_maps(center=center, box_size=box_size, spacing=1)
+    if score_only:
+        return v.score()[0], None
     #change n_poses
     v.dock(exhaustiveness=8, n_poses=9)
 
@@ -146,7 +148,21 @@ def pdbqt2molblock(pdbqt_block, smi, mol_id):
     return mol_block
 
 
-def process_mol_docking(mol_id, smi, receptor_pdbqt_fname, center, box_size, dbname, table_name, ncpu, lock=None):
+def process_mol_docking(mol_id, mol_str, receptor_pdbqt_fname, center, box_size, dbname, table_name, ncpu, score_only=False, lock=None):
+    '''
+
+    :param mol_id:
+    :param mol_str: smi (score_only is False) or mol_block (score_only is True)
+    :param receptor_pdbqt_fname:
+    :param center:
+    :param box_size:
+    :param dbname:
+    :param table_name:
+    :param ncpu:
+    :param score_only:
+    :param lock:
+    :return:
+    '''
 
     def insert_data(dbname, table_name, pdbqt_out, score, mol_block, mol_id):
         with sqlite3.connect(dbname) as conn:
@@ -158,17 +174,26 @@ def process_mol_docking(mol_id, smi, receptor_pdbqt_fname, center, box_size, dbn
                                WHERE
                                    id = ?
                             """, (pdbqt_out, score, mol_block, mol_id))
-
-    ligand_pdbqt = ligand_preparation(smi)
+    if not score_only:
+        ligand_pdbqt = ligand_preparation(mol_str)
+    else:
+        ligand_pdbqt = mk_prepare_ligand_string(mol_str,
+                                              build_macrocycle=False,
+                                              add_water=False, merge_hydrogen=True, add_hydrogen=False,
+                                              verbose=False, mol_format='SDF')
     if ligand_pdbqt is None:
         return mol_id
-    score, pdbqt_out = docking(ligand_pdbqt, receptor_pdbqt_fname, center, box_size, ncpu)
-    mol_block = pdbqt2molblock(pdbqt_out, smi, mol_id)
-    if mol_block is None:
-        pdbqt_out = fix_pdbqt(pdbqt_out)
-        mol_block = pdbqt2molblock(pdbqt_out, smi, mol_id)
-        if mol_block:
-            sys.stderr.write('PDBQT was fixed\n')
+
+    score, pdbqt_out = docking(ligand_pdbqt, receptor_pdbqt_fname, center, box_size, ncpu, score_only=score_only)
+    if pdbqt_out is not None:
+        mol_block = pdbqt2molblock(pdbqt_out, mol_str, mol_id)
+        if mol_block is None:
+            pdbqt_out = fix_pdbqt(pdbqt_out)
+            mol_block = pdbqt2molblock(pdbqt_out, mol_str, mol_id)
+            if mol_block:
+                sys.stderr.write('PDBQT was fixed\n')
+    else:
+        mol_block = mol_str
 
     if lock is not None:  # multiprocessing
         with lock:
@@ -180,7 +205,7 @@ def process_mol_docking(mol_id, smi, receptor_pdbqt_fname, center, box_size, dbn
     return mol_id
 
 
-def iter_docking(dbname, table_name, receptor_pdbqt_fname, protein_setup, protonation, ncpu, use_dask):
+def iter_docking(dbname, table_name, receptor_pdbqt_fname, protein_setup, protonation, ncpu, use_dask, score_only=False):
     '''
     This function should update output db with docked poses and scores. Docked poses should be stored as pdbqt (source)
     and mol block. All other post-processing will be performed separately.
@@ -192,6 +217,7 @@ def iter_docking(dbname, table_name, receptor_pdbqt_fname, protein_setup, proton
     :param ncpu: int
     :param use_dask: indicate whether or not using dask cluster
     :type use_dask: bool
+    :type score_only: bool
     :return:
     '''
 
@@ -209,28 +235,32 @@ def iter_docking(dbname, table_name, receptor_pdbqt_fname, protein_setup, proton
 
     with sqlite3.connect(dbname) as conn:
         cur = conn.cursor()
-        smi_field_name = 'smi_protonated' if protonation else 'smi'
+        if not score_only:
+            field_name = 'smi_protonated' if protonation else 'smi'
+        else:
+            field_name = 'mol_block'
+
         if table_name == 'mols':
             iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
-            smiles_dict = dict(cur.execute(f"SELECT id, {smi_field_name} "
+            mol4dock_dict = dict(cur.execute(f"SELECT id, {field_name} "
                                            f"FROM mols "
-                                           f"WHERE iteration = {iteration} AND docking_score IS NULL AND {smi_field_name} !=''"))
+                                           f"WHERE iteration = {iteration} AND docking_score IS NULL AND {field_name} !='' AND mol_block IS {'NOT' if score_only else ''} NULL"))
         else:
-            smiles_dict = dict(cur.execute(f"SELECT id, {smi_field_name} "
+            mol4dock_dict = dict(cur.execute(f"SELECT id, {field_name} "
                                            f"FROM {table_name} "
-                                           f"WHERE docking_score IS NULL"))
-    if not smiles_dict:
-        return
+                                           f"WHERE docking_score IS NULL AND mol_block IS {'NOT' if score_only else ''} NULL"))
+        if not mol4dock_dict:
+            return
 
     center, box_size = get_param_from_config(protein_setup)
 
     if use_dask:
         i = 0
         # npart = max(len(smiles_dict) // 5, 1000)
-        b = bag.from_sequence(smiles_dict.items(), npartitions=len(smiles_dict))
+        b = bag.from_sequence(mol4dock_dict.items(), npartitions=len(mol4dock_dict))
         for i, mol_id in enumerate(b.starmap(process_mol_docking,
                                              receptor_pdbqt_fname=receptor_pdbqt_fname,
-                                             center=center, box_size=box_size, dbname=dbname, table_name=table_name, ncpu=1).compute(),
+                                             center=center, box_size=box_size, dbname=dbname, table_name=table_name, ncpu=1, score_only=score_only).compute(),
                                    1):
             if i % 100 == 0:
                 sys.stderr.write(f'\r{i} molecules were docked')
@@ -244,8 +274,8 @@ def iter_docking(dbname, table_name, receptor_pdbqt_fname, protein_setup, proton
         for i, mol_id in enumerate(pool.starmap(partial(process_mol_docking,
                                                         receptor_pdbqt_fname=receptor_pdbqt_fname,
                                                         center=center, box_size=box_size, dbname=dbname, table_name=table_name,
-                                                        ncpu=1, lock=lock),
-                                                smiles_dict.items()), 1):
+                                                        ncpu=1, score_only=score_only, lock=lock),
+                                                mol4dock_dict.items()), 1):
             if i % 100 == 0:
                 sys.stderr.write(f'\r{i} molecules were docked')
         sys.stderr.write(f'\r{i} molecules were docked\n')

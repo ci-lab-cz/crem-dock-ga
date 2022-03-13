@@ -1081,6 +1081,8 @@ def main():
                              'these atoms will be protected from growing. This argument can be omitted if an existed '
                              'output DB is specified, then docking will be continued from the last successful '
                              'iteration. Optional.')
+    parser.add_argument('-m','--mode', choices=['grow', 'mutation'], required=True,
+                        help='Algorithm mode: grow or mutation')
     parser.add_argument('-o', '--output', metavar='FILENAME', required=True, type=filepath_type,
                         help='SQLite DB with docking results. If an existed DB was supplied input fragments will be '
                              'ignored if any and the program will continue docking from the last successful iteration.')
@@ -1103,8 +1105,6 @@ def main():
     parser.add_argument('--no_protonation', action='store_true', default=False,
                         help='disable protonation of molecules before docking. Protonation requires installed '
                              'cxcalc chemaxon utility.')
-    parser.add_argument('-m','--mode',default='grow', choices=['grow', 'mutation'],
-                        help='Algorithm mode: grow or mutation')
 ##*****************************GROW**********************************************************************************
     parser.add_argument('-t', '--algorithm', default=2, type=int, choices=[1, 2, 3, 4],
                         help='Grow: the number of the search algorithm: 1 - greedy search, 2 - deep clustering (if some '
@@ -1218,12 +1218,12 @@ def main():
                 raise IOError("The last iteration could not be retrieved from the database. Please check it.")
         else:
             create_db(args.output)
-            make_docking = insert_starting_structures_to_db(args.input_frags, args.output, args.prefix)
-
-        with open(os.path.splitext(args.output)[0] + '.json', 'wt') as f:
-            json.dump(vars(args), f, sort_keys=True, indent=2)
-
+            if args.mode == 'grow':
+                make_docking = insert_starting_structures_to_db(args.input_frags, args.output, args.prefix)
         if args.mode == 'grow':
+            with open(os.path.splitext(args.output)[0] + '.json', 'wt') as f:
+                json.dump(vars(args), f, sort_keys=True, indent=2)
+
             while True:
                 res = make_iteration(dbname=args.output, iteration=iteration, protein_pdbqt=args.protein,
                                      protein_setup=args.protein_setup, ntop=args.ntop, nclust=args.nclust,
@@ -1245,7 +1245,7 @@ def main():
                     break
 
         elif args.mode == 'mutation':
-            g = mutation.GeneticAlgorithm(dbname=args.output, generations=args.generations, protein_pdbqt=args.protein,
+            g = mutation.GeneticAlgorithm(fname=args.input_frags, dbname=args.output, generations=args.generations, protein_pdbqt=args.protein,
                                      protein_setup=args.protein_setup, population_size=args.population_size, elitism=args.elitism,
                                      crossover_probability=args.crossover_probability, mutation_probability=args.mutation_probability,
                                      maximise_fitness=args.maximise_fitness, max_gene_len=args.gene_len,
