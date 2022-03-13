@@ -641,6 +641,8 @@ def get_last_iter_from_db(db_fname):
     with sqlite3.connect(db_fname) as conn:
         cur = conn.cursor()
         res = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
+        if not res:
+            return
         return res + 1
 
 
