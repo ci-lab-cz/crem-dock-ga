@@ -138,11 +138,11 @@ class GeneticAlgorithm(object):
         :param uniq: bool. If True return None if molecule exists already in the db
         :return:
         """
-        # check if MW, RTB, logP are not exceed if so get 1 isomer and save it to chromosome
+        # get 1 prepared isomer
         data = grow.prep_data_for_insert(parent_mol, mol, n=self.n_mol,
                                          iteration=self.n_iteration,
-                                         rtb=self.rtb, mw=self.mw,
-                                         logp=self.logp, prefix=self.prefix,
+                                         rtb=float('inf'), mw=float('inf'),
+                                         logp=float('inf'), prefix=self.prefix,
                                          maxIsomers=1)
         if data:
             self.n_mol += 1
@@ -151,6 +151,7 @@ class GeneticAlgorithm(object):
             if data[0][14] is not None:
                 isomer_mol.SetProp('protected_user_canon_ids', str(data[0][14]))
 
+            #check if mol was generated previously and get its id
             molid_prev_iter = self.__get_terms4mol([isomer_mol], ['id'], add_arg='limit 1')
             if molid_prev_iter:
                 if uniq:
@@ -160,6 +161,10 @@ class GeneticAlgorithm(object):
                 mol_id = data[0][0]
                 self.__add_isomer_mutation2db(data)
 
+            # check if mol is up to preset mw+100, rtb+2, logP+2. Otherwise save to db but don't use in the next generation
+            mw_tec, rtb_tec, logp_tec = data[0][6], data[0][7], data[0][8]
+            if mw_tec > self.mw +100 or rtb_tec > self.rtb+2 or logp_tec > self.logp+2:
+                return None
             isomer_mol.SetProp('_Name', str(mol_id))
             return isomer_mol
         else:

@@ -852,7 +852,7 @@ def calc_properties(mol):
     return mw, rtb, logp, qed
 
 
-def prep_data_for_insert(parent_mol, mol, n, iteration, rtb, mw, logp, prefix, maxIsomers=32):
+def prep_data_for_insert(parent_mol, mol, n, iteration, rtb=float('inf'), mw=float('inf'), logp=float('inf'), prefix=None, maxIsomers=32):
     """
 
     :param parent_mol:
