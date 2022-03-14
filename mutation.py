@@ -471,8 +471,6 @@ class GeneticAlgorithm(object):
                 elif input_suffix == '.sdf':
                     writer = Chem.SDWriter(tmp.name)
                     for m in random_set:
-                        if m.HasProp('_Name'):
-                            m.SetProp('_Name', m.GetProp('_Name'))
                         writer.write(m)
                     writer.close()
                 grow.insert_starting_structures_to_db(tmp.name, self.out_db, self.prefix)
