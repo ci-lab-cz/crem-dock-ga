@@ -225,9 +225,10 @@ class GeneticAlgorithm(object):
     def __log_chromosome_db(self):
         cur = self._conn.cursor()
         for n, individual in enumerate(self.current_generation):
+            id_list = ','.join([m.GetProp('_Name') for m in individual.genes])
             smi_list = ','.join([m.GetProp('__smi') for m in individual.genes])
-            cur.execute(fr"""INSERT OR REPLACE INTO zgenetics_log (iteration, chromosome_id, chromosome_set, fitness)
-                                VAlUES({self.n_iteration}, {n},'{smi_list}',{individual.fitness})""")
+            cur.execute(fr"""INSERT OR REPLACE INTO zgenetics_log (iteration, chromosome_id, chromosome_set, chromosome_smiset, fitness)
+                                VAlUES({self.n_iteration}, {n}, '{id_list}', '{smi_list}', {individual.fitness})""")
         self._conn.commit()
         cur.close()
 

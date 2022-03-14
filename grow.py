@@ -566,6 +566,7 @@ def create_db(fname):
                  iteration INTEGER,
                  chromosome_id INTEGER,
                  chromosome_set TEXT,
+                 chromosome_smiset TEXT,
                  fitness REAL
                 )""")
     conn.commit()
