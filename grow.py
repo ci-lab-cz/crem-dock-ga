@@ -1222,6 +1222,8 @@ def main():
             iteration = get_last_iter_from_db(args.output)
             if iteration is None:
                 raise IOError("The last iteration could not be retrieved from the database. Please check it.")
+            sys.stderr.write(f'Continue from {iteration-1} iteration\n')
+            sys.stderr.flush()
         else:
             create_db(args.output)
             if args.mode == 'grow':

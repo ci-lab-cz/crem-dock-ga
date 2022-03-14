@@ -282,6 +282,8 @@ class GeneticAlgorithm(object):
         """
         data = []
         if len(self.initial_data) == 1:
+            sys.stderr.write('Initial population: Using mutated input data\n')
+            sys.stderr.flush()
             initial_mol = self.initial_data[0]
             if initial_mol.HasProp('protected_user_canon_ids'):
                 protected_ids = grow.get_atom_idxs_for_canon(mol=initial_mol, canon_idxs=list(
@@ -295,6 +297,8 @@ class GeneticAlgorithm(object):
                 if isomer_mol:
                     data.append(isomer_mol)
         else:
+            sys.stderr.write('Initial population: Using input data\n')
+            sys.stderr.flush()
             data = self.initial_data[num_chromosome*self.max_gene_len:num_chromosome*self.max_gene_len+self.max_gene_len]
         return data
 
