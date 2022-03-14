@@ -1,11 +1,10 @@
 import copy
 import math
-import os
 import random as rand
 import sqlite3
 import sys
-from operator import attrgetter
 import tempfile
+from operator import attrgetter
 
 import numpy as np
 from crem.crem import mutate_mol
@@ -79,7 +78,6 @@ class GeneticAlgorithm(object):
 
         self.fitness_function = fitness_function
 
-
     def restore_chromosomes_fromdb(self):
         cur = self._conn.cursor()
         res = list(cur.execute("SELECT * FROM zgenetics_iter"))
@@ -93,7 +91,6 @@ class GeneticAlgorithm(object):
         self.current_generation = current_population
         self.calculate_population_fitness()
         self.rank_population()
-
 
     @staticmethod
     def __sigmoid(x):
@@ -151,7 +148,7 @@ class GeneticAlgorithm(object):
             if data[0][14] is not None:
                 isomer_mol.SetProp('protected_user_canon_ids', str(data[0][14]))
 
-            #check if mol was generated previously and get its id
+            # check if mol was generated previously and get its id
             molid_prev_iter = self.__get_terms4mol([isomer_mol], ['id'], add_arg='limit 1')
             if molid_prev_iter:
                 if uniq:
@@ -163,7 +160,7 @@ class GeneticAlgorithm(object):
 
             # check if mol is up to preset mw+100, rtb+2, logP+2. Otherwise save to db but don't use in the next generation
             mw_tec, rtb_tec, logp_tec = data[0][6], data[0][7], data[0][8]
-            if mw_tec > self.mw +100 or rtb_tec > self.rtb+2 or logp_tec > self.logp+2:
+            if mw_tec > self.mw + 100 or rtb_tec > self.rtb + 2 or logp_tec > self.logp + 2:
                 return None
             isomer_mol.SetProp('_Name', str(mol_id))
             return isomer_mol
@@ -175,6 +172,7 @@ class GeneticAlgorithm(object):
         get fitness terms from db
         :param mols:
         :param terms:
+        :param add_arg: str. Example: limit 1
         :return: np.array has format like [(gene1_term1, gene1_term2..), (geneN_terms)]
         """
         cur = self._conn.cursor()
@@ -193,7 +191,8 @@ class GeneticAlgorithm(object):
 
         Docking.iter_docking(dbname=self.out_db, receptor_pdbqt_fname=self.protein_pdbqt,
                              protein_setup=self.protein_setup,
-                             protonation=self.protonation, use_dask=self.use_dask, table_name='mols', ncpu=self.ncpu, score_only=score_only)
+                             protonation=self.protonation, use_dask=self.use_dask, table_name='mols', ncpu=self.ncpu,
+                             score_only=score_only)
 
         grow.update_db(self._conn, plif_ref=self.plif_list, plif_protein_fname=self.plif_protein, ncpu=self.ncpu)
 
@@ -232,7 +231,8 @@ class GeneticAlgorithm(object):
         for n, individual in enumerate(self.current_generation):
             id_list = ','.join([m.GetProp('_Name') for m in individual.genes])
             smi_list = ','.join([m.GetProp('__smi') for m in individual.genes])
-            cur.execute(fr"""INSERT OR REPLACE INTO zgenetics_log (iteration, chromosome_id, chromosome_set, chromosome_smiset, fitness)
+            cur.execute(
+                fr"""INSERT OR REPLACE INTO zgenetics_log (iteration, chromosome_id, chromosome_set, chromosome_smiset, fitness)
                                 VAlUES({self.n_iteration}, {n}, '{id_list}', '{smi_list}', {individual.fitness})""")
         self._conn.commit()
         cur.close()
@@ -301,8 +301,8 @@ class GeneticAlgorithm(object):
                 if n > self.max_gene_len * max_attempt:
                     break
                 res_mut = list(mutate_mol(initial_mol, protected_ids=protected_ids,
-                                     max_replacements=1, return_mol=True,
-                                     db_name=self.db_fragment, **kwargs))
+                                          max_replacements=1, return_mol=True,
+                                          db_name=self.db_fragment, **kwargs))
                 isomer_mol = self.__get_add_isomermutation(parent_mol=initial_mol, mol=res_mut[0][1], uniq=True)
                 if isomer_mol:
                     data.append(isomer_mol)
@@ -310,7 +310,7 @@ class GeneticAlgorithm(object):
         else:
             sys.stderr.write('Initial population: Using input data\n')
             sys.stderr.flush()
-            data = self.initial_data[num_chromosome*self.max_gene_len:num_chromosome*self.max_gene_len+self.max_gene_len]
+            data = self.initial_data[num_chromosome * self.max_gene_len:num_chromosome * self.max_gene_len + self.max_gene_len]
         return data
 
     def __create_initial_population(self, **kwargs):
@@ -396,7 +396,7 @@ class GeneticAlgorithm(object):
         if len(self.initial_data) > 1:
             random_idxs = list(range(len(self.initial_data)))
             while len(random_idxs) < self.population_size * self.max_gene_len:
-                random_idxs.append(self.random.randint(0, len(self.initial_data)-1))
+                random_idxs.append(self.random.randint(0, len(self.initial_data) - 1))
             self.random.shuffle(random_idxs)
             self.initial_data = list(np.array(self.initial_data)[random_idxs])
 
@@ -404,27 +404,11 @@ class GeneticAlgorithm(object):
         if self.fname.lower().endswith('.sdf'):
             self.__make_docking(score_only=True)
 
+        # in case if single molecule from sdf or smiles were provided - initial molecules were obtained by mutation procedure and should be docked properly
         self.__make_docking()
         self.n_iteration = 1
         self.calculate_population_fitness()
         self.rank_population()
-
-    # def get_initial_data(self):
-    #     self.initial_data = []
-    #     if self.fname.lower().endswith('.smi') or self.fname.lower().endswith('.smiles'):
-    #         with open(self.fname) as f:
-    #             for i,line in enumerate(f.readlines()):
-    #                 tmp = line.strip().split()
-    #                 mol = Chem.MolFromSmiles(tmp[0])
-    #                 name = tmp[1] if len(tmp) > 1 else '000-' + str(i).zfill(6)
-    #                 mol.SetProp('_Name',name)
-    #                 self.initial_data.append(mol)
-    #
-    #
-    #
-    #     elif self.fname.lower().endswith('.sdf'):
-    #         self.initial_data = list(Chem.SDMolSupplier(self.fname))
-
 
     def create_next_generation(self, **kwargs):
         """Create subsequent populations, calculate the population fitness and
@@ -440,14 +424,12 @@ class GeneticAlgorithm(object):
         '''
         :param kwargs: 
         :return: 
-        '''''
-
-        """Run (solve) the Genetic Algorithm."""
+        '''
         if self.n_iteration == 0:
             self.__insert_random_starting_structures_to_db()
             self.__create_first_generation(**kwargs)
 
-        for self.n_iteration in range(self.n_iteration+1, self.generations + 1):
+        for self.n_iteration in range(self.n_iteration + 1, self.generations + 1):
             self.create_next_generation(**kwargs)
 
     def __get_random_set(self, input_list):
@@ -461,9 +443,9 @@ class GeneticAlgorithm(object):
 
     def __insert_random_starting_structures_to_db(self):
         input_suffix = '.' + self.fname.split('.')[-1].lower()
-        if input_suffix in ['.smi','.smiles']:
-          with open(self.fname) as f:
-            input_list = f.readlines()
+        if input_suffix in ['.smi', '.smiles']:
+            with open(self.fname) as f:
+                input_list = f.readlines()
         elif input_suffix == '.sdf':
             input_list = list(Chem.SDMolSupplier(self.fname))
         else:
@@ -517,7 +499,7 @@ def fitness_func(genes, conn):
     """
     fitness value for individual
     :param genes: list of mol object
-    :param conn:  connection to out DB
+    :param conn: connection to out DB
     :return:
     """
 
