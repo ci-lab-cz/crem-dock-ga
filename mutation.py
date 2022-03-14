@@ -396,7 +396,7 @@ class GeneticAlgorithm(object):
         if len(self.initial_data) > 1:
             random_idxs = list(range(len(self.initial_data)))
             while len(random_idxs) < self.population_size * self.max_gene_len:
-                random_idxs.append(self.random.randint(0, len(self.initial_data) - 1))
+                random_idxs.append(self.random.randrange(len(self.initial_data)))
             self.random.shuffle(random_idxs)
             self.initial_data = list(np.array(self.initial_data)[random_idxs])
 
