@@ -130,11 +130,12 @@ class GeneticAlgorithm(object):
         # split into 2 func for clean code (optimal merge add and get)
         grow.insert_db(self._conn, data)
 
-    def __get_add_isomermutation(self, parent_mol, mol):
+    def __get_add_isomermutation(self, parent_mol, mol, uniq=False):
         """
         get random isomer for mutation and add it to db
         :param parent_mol:
         :param mol:
+        :param uniq: bool. If True return None if molecule exists already in the db
         :return:
         """
         # check if MW, RTB, logP are not exceed if so get 1 isomer and save it to chromosome
@@ -152,8 +153,8 @@ class GeneticAlgorithm(object):
 
             molid_prev_iter = self.__get_terms4mol([isomer_mol], ['id'], add_arg='limit 1')
             if molid_prev_iter:
-                # TODO don't allow to duplicate within mutations
-                # return None
+                if uniq:
+                    return None
                 mol_id = molid_prev_iter[0][0]
             else:
                 mol_id = data[0][0]
@@ -250,12 +251,11 @@ class GeneticAlgorithm(object):
                 map(int, mutated_mol.GetProp('protected_user_canon_ids').split(','))))
         else:
             protected_ids = []
-        # try max_attempt time until new mutation with proper MW, RTB, LogP would be found
         for _ in range(max_attempt):
             res_mut = list(mutate_mol(mutated_mol, protected_ids=protected_ids, return_mol=True, max_replacements=1,
                                       ncores=self.ncpu, db_name=self.db_fragment, **kwargs))
             if res_mut:
-                isomer_mut_mol = self.__get_add_isomermutation(parent_mol=mutated_mol, mol=res_mut[0][1])
+                isomer_mut_mol = self.__get_add_isomermutation(parent_mol=mutated_mol, mol=res_mut[0][1], uniq=False)
                 if isomer_mut_mol is not None:
                     return mutate_index, isomer_mut_mol
 
@@ -276,7 +276,7 @@ class GeneticAlgorithm(object):
             key=attrgetter('fitness'), reverse=self.maximise_fitness)
         return members[0]
 
-    def __create_individual(self, num_chromosome, **kwargs):
+    def __create_individual(self, num_chromosome, max_attempt=10, **kwargs):
         """Create a candidate solution representation.
         :returns: candidate solution representation as a list
         """
@@ -290,12 +290,17 @@ class GeneticAlgorithm(object):
                     map(int, initial_mol.GetProp('protected_user_canon_ids').split(','))))
             else:
                 protected_ids = []
-            for res_mut in mutate_mol(initial_mol, protected_ids=protected_ids,
-                                      max_replacements=self.max_gene_len, return_mol=True,
-                                      db_name=self.db_fragment, **kwargs):
-                isomer_mol = self.__get_add_isomermutation(parent_mol=initial_mol, mol=res_mut[1])
+            n = 0
+            while len(data) < self.max_gene_len:
+                if n > self.max_gene_len * max_attempt:
+                    break
+                res_mut = list(mutate_mol(initial_mol, protected_ids=protected_ids,
+                                     max_replacements=1, return_mol=True,
+                                     db_name=self.db_fragment, **kwargs))
+                isomer_mol = self.__get_add_isomermutation(parent_mol=initial_mol, mol=res_mut[0][1], uniq=True)
                 if isomer_mol:
                     data.append(isomer_mol)
+                n += 1
         else:
             sys.stderr.write('Initial population: Using input data\n')
             sys.stderr.flush()
