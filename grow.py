@@ -1273,7 +1273,10 @@ def main():
             if args.tmpdir is None:
                 shutil.rmtree(tmpdir, ignore_errors=True)
         elif args.mode == 'mutation':
-            iteration = g.n_iteration
+            if 'g' in locals().keys():
+                iteration = g.n_iteration
+            else:
+                iteration = 0
         sys.stderr.write(f'{iteration} iterations were completed successfully\n')
 
 
