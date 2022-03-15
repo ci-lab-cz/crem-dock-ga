@@ -1,0 +1,13 @@
+#!/bin/bash
+#PBS -l select=1
+#PBS -k oe
+
+# Mutation test: continue from the last iteration
+source activate vina
+cd $PBS_O_WORKDIR
+test -f mutation_continuetest.db && rm mutation_continuetest.db
+python grow.py -i test/smiles/single/aspirin.smi -o mutation_continuetest.db -m mutation -d replacements_sa2_f5.db -r 3 --max_replacements 1 -p test/protein.pdbqt -s test/config.txt --population_size 3 --generations 3 --gene_len 5 --min_atoms 1 --max_atoms 10 --seed 1024 --ncpu 128
+
+echo 'Continue from the last iteration'
+
+python grow.py -o mutation_continuetest.db -m mutation -d replacements_sa2_f5.db -r 3 --max_replacements 1 -p test/protein.pdbqt -s test/config.txt --population_size 3 --generations 5 --gene_len 5 --min_atoms 1 --max_atoms 10 --seed 1024 --ncpu 128

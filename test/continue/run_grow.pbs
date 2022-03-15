@@ -1,0 +1,14 @@
+#!/bin/bash
+#PBS -l select=1
+#PBS -k oe
+
+# GROW test: single smi
+source activate vina
+cd $PBS_O_WORKDIR
+test -f grow_pareto-r3_singlesmitest.db && rm grow_pareto-r3_singlesmitest.db
+timeout 15 python grow.py -i test/continue/aspirin.smi -o grow_pareto-r3_singlesmitest.db -d replacements_sa2_f5.db -m grow -p test/protein.pdbqt -s test/config.txt -r 3 -t 4 --mw 750 --rmsd 100 --rtb 6 --min_atoms 1 --max_atoms 6 --max_replacements 3 --seed 1024 --ncpu 128
+
+echo 'Continue from the last iteration'
+
+python grow.py -o grow_pareto-r3_singlesmitest.db -d replacements_sa2_f5.db -m grow -p test/protein.pdbqt -s test/config.txt -r 3 -t 4 --mw 750 --rmsd 100 --rtb 6 --min_atoms 1 --max_atoms 6 --max_replacements 1 --seed 1024 --ncpu 128
+

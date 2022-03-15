@@ -1,0 +1,9 @@
+#!/bin/bash
+#PBS -l select=1
+#PBS -k oe
+
+# Mutation test: single sdf
+source activate vina
+cd $PBS_O_WORKDIR
+test -f mutation_singlesdftest.db && rm mutation_singlesdftest.db
+python grow.py -i test/sdf/single/aspirin_docked.sdf -o mutation_singlesdftest.db -m mutation -d replacements_sa2_f5.db -r 3 --max_replacements 1 -p test/protein.pdbqt -s test/config.txt --population_size 3 --generations 3 --gene_len 5 --min_atoms 1 --max_atoms 10 --seed 1024 --ncpu 128
