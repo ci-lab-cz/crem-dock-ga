@@ -34,7 +34,7 @@ qsub -q qexp test/smiles/multi/run_grow.pbs
 ```
 qsub -q qexp test/smiles/single/run_grow.pbs
 ```
-- Continue from the last iteration
+- Continue from the last unfinished iteration
 ```
 qsub -q qexp test/continue/run_grow.pbs
 ```
@@ -78,7 +78,11 @@ qsub -q qexp test/smiles/multi/run_mut.pbs
 ```
 qsub -q qexp test/smiles/single/run_mut.pbs
 ```
-- Continue from the last iteration
+- Continue from the last unfinished iteration
 ```
 qsub -q qexp test/continue/run_mut.pbs
+```
+- Add more iterations
+```
+qsub -q qexp test/continue/add_more_iter/run_mut.pbs
 ```
