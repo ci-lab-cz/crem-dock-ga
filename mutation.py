@@ -120,15 +120,6 @@ class GeneticAlgorithm(object):
         cur.close()
         return mols
 
-    def __add_isomer_mutation2db(self, data):
-        """
-        add mutation data to db
-        :param data:
-        :return:
-        """
-        # split into 2 func for clean code (optimal merge add and get)
-        grow.insert_db(self._conn, data)
-
     def __get_add_isomermutation(self, parent_mol, mol, uniq=False):
         """
         get random isomer for mutation and add it to db
@@ -144,6 +135,11 @@ class GeneticAlgorithm(object):
                                          logp=float('inf'), prefix=self.prefix,
                                          maxIsomers=1)
         if data:
+            # check if mol is up to preset mw+100, rtb+2, logP+2. Otherwise save to db but don't use in the next generation
+            mw_tec, rtb_tec, logp_tec = data[0][6], data[0][7], data[0][8]
+            if mw_tec > self.mw + 100 or rtb_tec > self.rtb + 2 or logp_tec > self.logp + 2:
+                return None
+
             self.n_mol += 1
             isomer_mol = Chem.MolFromSmiles(data[0][2])
             isomer_mol.SetProp('__smi', data[0][2])
@@ -158,12 +154,9 @@ class GeneticAlgorithm(object):
                 mol_id = molid_prev_iter[0][0]
             else:
                 mol_id = data[0][0]
-                self.__add_isomer_mutation2db(data)
+                #add mol to db
+                grow.insert_db(self._conn, data)
 
-            # check if mol is up to preset mw+100, rtb+2, logP+2. Otherwise save to db but don't use in the next generation
-            mw_tec, rtb_tec, logp_tec = data[0][6], data[0][7], data[0][8]
-            if mw_tec > self.mw + 100 or rtb_tec > self.rtb + 2 or logp_tec > self.logp + 2:
-                return None
             isomer_mol.SetProp('_Name', str(mol_id))
             return isomer_mol
         else:
