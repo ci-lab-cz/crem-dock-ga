@@ -5,9 +5,10 @@
 # Mutation test: Add more iterations
 source activate vina
 cd $PBS_O_WORKDIR
+ncpu=$(grep -c ^processor /proc/cpuinfo)
 test -f mutation_additertest.db && rm mutation_additertest.db
-python grow.py -i test/continue/aspirin.smi -o mutation_additertest.db -m mutation -d replacements_sa2_f5.db -r 3 --max_replacements 1 -p test/protein.pdbqt -s test/config.txt --population_size 3 --generations 3 --gene_len 5 --min_atoms 1 --max_atoms 10 --seed 1024 --ncpu 128
+python grow.py -i test/continue/aspirin.smi -o mutation_additertest.db -m mutation -d replacements_sa2_f5.db -r 3 --max_replacements 1 -p test/protein.pdbqt -s test/config.txt --population_size 3 --generations 3 --gene_len 5 --min_atoms 1 --max_atoms 10 --seed 1024 --ncpu=$ncpu
 
 echo 'Add more iterations'
 
-python grow.py -o mutation_additertest.db -m mutation -d replacements_sa2_f5.db -r 3 --max_replacements 1 -p test/protein.pdbqt -s test/config.txt --population_size 3 --generations 5 --gene_len 5 --min_atoms 1 --max_atoms 10 --seed 1024 --ncpu 128
+python grow.py -o mutation_additertest.db -m mutation -d replacements_sa2_f5.db -r 3 --max_replacements 1 -p test/protein.pdbqt -s test/config.txt --population_size 3 --generations 5 --gene_len 5 --min_atoms 1 --max_atoms 10 --seed 1024 --ncpu=$ncpu
