@@ -88,6 +88,8 @@ class GeneticAlgorithm(object):
             individual = Chromosome(gene)
             current_population.append(individual)
 
+        self.__make_docking()
+
         self.current_generation = current_population
         self.calculate_population_fitness()
         self.rank_population()
