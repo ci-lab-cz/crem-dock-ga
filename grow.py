@@ -1132,7 +1132,9 @@ def main():
     parser.add_argument('--population_size', type=int, default=20, required=False,
                         help='Mutation: size of population')
     parser.add_argument('--generations', type=int, default=5, required=False,
-                        help='Mutation:  number of generations to evolve')
+                        help='Mutation:  number of generations to evolve.'
+                             'If you want to continue from the previous last iteration (out db argument should be the '
+                             'same as previous run) set the total number of generations you want to perform')
     parser.add_argument('--crossover_probability', type=int, default=0.7, required=False,
                         help='Mutation:  probability of crossover operation')
     parser.add_argument('--mutation_probability', type=int, default=0.8, required=False,
