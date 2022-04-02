@@ -12,4 +12,3 @@ timeout 10 python grow.py -i test/continue/aspirin.smi -o grow_pareto-r3_singles
 echo 'Continue from the last unfinished iteration'
 
 python grow.py -o grow_pareto-r3_singlesmitest.db -d replacements_sa2_f5.db -m grow -p test/protein.pdbqt -s test/config.txt -r 3 -t 4 --mw 750 --rmsd 100 --rtb 6 --min_atoms 1 --max_atoms 6 --max_replacements 1 --seed 1024 --ncpu=$ncpu
-

@@ -86,3 +86,8 @@ qsub -q qexp test/continue/run_mut.pbs
 ```
 qsub -q qexp test/continue/add_more_iter/run_mut.pbs
 ```
+
+####Also you can run it from your local notebook by:
+```
+PBS_O_WORKDIR=$(pwd)  test/smiles/multi/run_mut.pbs 
+```
