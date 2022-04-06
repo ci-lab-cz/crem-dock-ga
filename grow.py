@@ -258,9 +258,9 @@ def get_mols(conn, mol_ids, table_name='mols'):
     """
     cur = conn.cursor()
     if table_name == 'mols':
-        sql = f'SELECT mol_block, protected_user_canon_ids FROM mols WHERE id IN ({",".join("?" * len(mol_ids))})'
+        sql = f'SELECT mol_block, protected_user_canon_ids FROM mols WHERE id IN ({",".join("?" * len(mol_ids))}) AND mol_block IS NOT NULL'
     elif table_name == 'tautomers':
-        sql = f'SELECT mol_block FROM tautomers WHERE id IN ({",".join("?" * len(mol_ids))})'
+        sql = f'SELECT mol_block FROM tautomers WHERE id IN ({",".join("?" * len(mol_ids))}) AND mol_block IS NOT NULL'
     else:
         raise ValueError('wrong table name was supplied')
 
