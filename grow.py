@@ -1300,16 +1300,19 @@ def main():
                     break
 
         elif args.mode == 'mutation':
-            g = mutation.GeneticAlgorithm(fname=args.input_frags, dbname=args.output, generations=args.generations, protein_pdbqt=args.protein,
-                                     protein_setup=args.protein_setup, population_size=args.population_size, elitism=args.elitism,
-                                     crossover_probability=args.crossover_probability, mutation_probability=args.mutation_probability,
-                                     maximise_fitness=args.maximise_fitness, max_gene_len=args.gene_len,
-                                     mw=args.mw, rmsd=args.rmsd, rtb=args.rtb, logp=args.logp,  verbose=True,
-                                     ncpu=args.ncpu, db_name=args.db,  seed=args.seed, prefix=args.prefix,
-                                     protonation=not args.no_protonation, use_dask=args.hostfile is not None,
-                                     plif_list=args.plif, plif_protein=args.plif_protein, plif_cutoff=args.plif_cutoff,
-                                     fitness_function=mutation.fitness_func)
-            if iteration != 1:
+            g = mutation.GeneticAlgorithm(source_fname=args.input_frags, out_dbname=args.output, iterations=args.generations, protein_pdbqt=args.protein,
+                                          protein_setup=args.protein_setup, population_size=args.population_size, elitism=args.elitism,
+                                          crossover_probability=args.crossover_probability, mutation_probability=args.mutation_probability,
+                                          maximise_fitness=args.maximise_fitness, max_chromosome_size=args.gene_len,
+                                          mw=args.mw, rmsd=args.rmsd, rtb=args.rtb, logp=args.logp, verbose=True,
+                                          ncpu=args.ncpu, crem_dbname=args.db, seed=args.seed, prefix=args.prefix,
+                                          protonation=not args.no_protonation, use_dask=args.hostfile is not None,
+                                          plif_list=args.plif, plif_protein=args.plif_protein, plif_cutoff=args.plif_cutoff,
+                                          fitness_gene_function= mutation.fitness_gene, fitness_function=mutation.fitness_func)
+
+            attr = dict(vars(g))
+            sys.stdout.write(f'Setting {attr}\n')
+            if iteration is not None:
                 g.n_iteration = iteration-1
                 g.restore_chromosomes_fromdb()
 

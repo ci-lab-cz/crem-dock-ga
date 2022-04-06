@@ -1,61 +1,64 @@
 import copy
 import math
+from math import floor
 import random as rand
 import sqlite3
+import os
 import sys
 import tempfile
 from operator import attrgetter
 
 import numpy as np
 from crem.crem import mutate_mol
+from rdkit.Chem import AllChem
 from rdkit import Chem
-
+from rdkit.Chem import DataStructs
 import grow
 from scripts import Docking
 
 
 class GeneticAlgorithm(object):
-    def __init__(self, fname, dbname, db_name, fitness_function,
+    def __init__(self, source_fname, out_dbname, crem_dbname, fitness_function, fitness_gene_function,
                  protein_pdbqt, protein_setup, mw=450, rmsd=2, rtb=4, logp=6, use_dask=False,
-                 population_size=50, generations=10, crossover_probability=0.8,
-                 mutation_probability=0.9, elitism=True, maximise_fitness=False, max_gene_len=5,
+                 population_size=50, iterations=10, crossover_probability=0.8,
+                 mutation_probability=0.05, elitism=True, maximise_fitness=True, max_chromosome_size=5,
                  protonation=True, plif_list=None, plif_protein=None, plif_cutoff=1, prefix=None,
                  ncpu=1, verbose=False, seed=None):
         """Instantiate the Genetic Algorithm.
-        :param  fname: SMILES or SDF with 3D coordinates
-        :param  dbname:
-        :param db_name: path to DB file with fragment replacements
+        :param  source_fname: SMILES or SDF with 3D coordinates
+        :param  out_dbname:
+        :param crem_dbname: path to DB file with fragment replacements
         :param population_size: int size of population
-        :param generations: int number of generations to evolve
+        :param iterations: int number of generations to evolve
         :param crossover_probability: float probability of crossover operation
         :param mutation_probability: float probability of mutation operation
         :param elitism: bool always copy the best fitted chromosome to the new population
          (replace first random chromosome in the new population)
         :param maximise_fitness: bool
-        :param max_gene_len: int max length of the each gene
+        :param max_chromosome_size: int max length of the each chromosome
         :param protonation: bool
         :param random seed: int. defaults to None
         """
 
         self.initial_data = None
-        self.fname = fname
-        self.db_fragment = db_name
-        self.out_db = dbname
+        self.fname = source_fname
+        self.db_fragment = crem_dbname
+        self.out_db = out_dbname
 
-        self._conn = sqlite3.connect(dbname)
+        self._conn = sqlite3.connect(out_dbname)
 
         self.population_size = population_size
-        self.generations = generations
+        self.generations = iterations
         self.crossover_probability = crossover_probability
         self.mutation_probability = mutation_probability
         self.elitism = elitism
         self.maximise_fitness = maximise_fitness
         self.verbose = verbose
-        self.max_gene_len = max_gene_len
+        self.max_gene_len = max_chromosome_size
         # seed random number generator
         self.random = rand.Random(seed)
-        self.current_generation = []
-        self.n_iteration = 0
+        self.current_population = []
+        self.n_iteration = None
         self.n_mol = 0
 
         self.tournament_size = self.population_size // 10
@@ -77,6 +80,7 @@ class GeneticAlgorithm(object):
         self.ncpu = ncpu
 
         self.fitness_function = fitness_function
+        self.fitness_gene_function = fitness_gene_function
 
     def restore_chromosomes_fromdb(self):
         cur = self._conn.cursor()
@@ -95,25 +99,28 @@ class GeneticAlgorithm(object):
         self.rank_population()
 
     @staticmethod
-    def __sigmoid(x):
+    def __sigmoid(x, midpoint=0):
         """
         sigmoid activation function
         :param x:
         :return: sigmoid(x)
         """
-        return 1 / (1 + math.exp(-x))
+        return 1 / (1 + math.exp(-1*(x-midpoint)))
 
-    def __get_smimolfromdb(self, mol_ids):
+    def __get_mol_from_db(self, mol_ids):
         cur = self._conn.cursor()
-        sql = f'SELECT id, smi, protected_user_canon_ids FROM mols WHERE id IN ({",".join("?" * len(mol_ids))})'
+        sql = f'SELECT id, smi, protected_user_canon_ids, mw FROM mols WHERE id IN ({",".join("?" * len(mol_ids))})'
         mols = []
         for items in cur.execute(sql, mol_ids):
             m = Chem.MolFromSmiles(items[1])
             if not m:
+                sys.stderr.write(f'Warning. Molecule {mol_ids} cannot be converted to mol object.')
+                sys.stderr.flush()
                 continue
             m.SetProp('_Name', items[0])
             m.SetProp('__smi', items[1])
-            if len(items) > 2 and items[2] is not None:
+            m.SetDoubleProp('__mw', float(items[3]))
+            if items[2] is not None:
                 m.SetProp('protected_user_canon_ids', items[2])
             m = Chem.AddHs(m)
             mols.append(m)
@@ -402,6 +409,7 @@ class GeneticAlgorithm(object):
         # in case if single molecule from sdf or smiles were provided - initial molecules were obtained by mutation procedure and should be docked properly
         self.__make_docking()
         self.n_iteration = 1
+        self.calculate_genes_fitness()
         self.calculate_population_fitness()
         self.rank_population()
 
@@ -490,25 +498,89 @@ class Chromosome(object):
         return repr((self.fitness, self.genes))
 
 
-def fitness_func(genes, conn):
+def fitness_gene(gene, conn):
+    '''
+    fitness value for each gene
+    :param terms:
+    :return:
+    '''
+
+    # docking sc  from 0 to 1
+    # sigmoid - -10 threshold ~ 1 0.9
+    # 0.5 -6-7, 9 to 1
+    # logP, mw.tpsa,sp3 dm, rtb
+    # mw < 400 g_score = 1, up to 500 from 1 to 0, from 500 - 0
+    # median threshold get from cache table
+    # logp 3, 3-4, from 4
+    # rtb 7, 7-10, > 10 (11) - 0
+    # tpsa <120, -140, >140
+    # scp3 >0.3 =1, 0.3-0.2 , >0.2 =0
+    #
+    # multiply -> mol_fitness
+    # maximaze
+    # square root -> geom mean
+    #
+    def logistic_func(x, k=1.0, midpoint=0.0):
+        """
+        sigmoid activation function
+        :param x:
+        :return: sigmoid(x)
+        """
+        y = round(1 / (1 + math.exp(-k * (x - midpoint))),3)
+        if y > 0:
+            return y
+        else:
+            return 0.0000001
+
+    terms = ['docking_score', 'mw', 'logp', 'rtb', 'tpsa', 'fcsp3_bm']
+    cur = conn.cursor()
+    terms = list(cur.execute(f"SELECT {', '.join(terms)} FROM mols WHERE id = '{gene.GetProp('_Name')}'"))[0]
+
+    # -10
+    # docking_score_scaled = logistic_func(terms[0], k=-4, midpoint=-9)
+    # docking_score_scaled = logistic_func(terms[0], k=-3, midpoint=-9.3)
+    docking_score_scaled = logistic_func(terms[0], k=-7, midpoint=-9.5)
+    # 400 -500
+    mw_scaled = logistic_func(terms[1], k=-0.05, midpoint=450)
+    # 3-4
+    logP_scaled = logistic_func(terms[2], k=-9, midpoint=3.5)
+    # 7-10
+    RTB_scaled = logistic_func(terms[3], k=-3, midpoint=8.5)
+    # 120-140
+    tpsa_scaled = logistic_func(terms[4], k=-0.45, midpoint=130)
+    # 0.3-0.2
+    fcsp3_bm_scaled = logistic_func(terms[5], k=100, midpoint=0.25)
+    # sys.stdout.write(f'Gene fitness:{gene.GetProp("_Name")} {docking_score_scaled} {mw_scaled} {logP_scaled} {RTB_scaled} {tpsa_scaled} {fcsp3_bm_scaled}\n')
+
+    fitness = pow(docking_score_scaled *mw_scaled * logP_scaled * RTB_scaled * tpsa_scaled * fcsp3_bm_scaled, 1/6)
+    return fitness
+
+def fitness_func(genes):
     """
-    fitness value for individual
+    fitness value for chromosome
     :param genes: list of mol object
     :param conn: connection to out DB
     :return:
     """
+    # sum or multiply
+    # diversity for each chromosome
+    # fitness = median(genes)*diversity(chromosome)
+    # docking sigmoid (vary form)
+    # articles multiply or sum
+    # square(median(genes_fitness) * median( 1 - pair_tanimoto))
+    # save gene_fitness to mol.__g_fitness and to db
+    # multiply, square
+    def calc_median_diversity(mols):
+        fps = [AllChem.GetMorganFingerprint(m,2) for m in mols]
+        sim_values = []
+        for n in range(len(fps) - 1):
+            sim_values.extend(DataStructs.BulkTanimotoSimilarity(fps[n], fps[n + 1:]))
+        diversity_values = [1-i for i in sim_values]
+        return round(np.median(diversity_values), 3)
 
-    def fitness_genes(terms):
-        e = 0.5
-        if terms[0] >= 0:
-            return 0
-        return terms[0] * max(terms[1] if terms[1] is not None else 0, e)
+    # median_fitness_genes = np.median([float(i.GetProp('_Fitness')) for i in genes])
+    mean_fitness_genes = np.mean([float(i.GetProp('_Fitness')) for i in genes])
+    median_diversity = calc_median_diversity(genes)
 
-    terms = ['docking_score', 'plif_sim']
-
-    cur = conn.cursor()
-    terms_genes_list= np.array(list(cur.execute(
-        f"SELECT {', '.join(terms)} FROM mols WHERE smi IN ({','.join('?' * len(genes))})", [m.GetProp('__smi') for m in genes])))
-
-    fitness_score = np.median(list(map(fitness_genes, terms_genes_list)))
-    return round(fitness_score, 3)
+    # return round(pow(mean_fitness_genes*mean_fitness_genes * median_diversity, 1/3), 3)
+    return round(mean_fitness_genes, 3)
