@@ -319,10 +319,18 @@ class GeneticAlgorithm(object):
         :param parent_2: candidate solution representation (list)
         :returns: tuple containing two children
         """
-        index = self.random.randrange(1, len(parent_1))
-        child_1 = parent_1[:index] + parent_2[index:]
-        child_2 = parent_2[:index] + parent_1[index:]
-        return child_1, child_2
+        crossover_random_part = round(self.random.uniform(0, self.crossover_probability)*min(len(parent_1), len(parent_2)))
+        print(crossover_random_part)
+        idxs_random_child1 = self.random.sample(range(len(parent_1)), crossover_random_part)
+        idxs_random_child2 = self.random.sample(range(len(parent_2)), crossover_random_part)
+        child1, child2 = parent_1, parent_2
+        for id1, id2 in zip(idxs_random_child1, idxs_random_child2):
+            child1[id2], child2[id1] = parent_2[id2], parent_1[id1]
+
+        # index = self.random.randrange(1, len(parent_1))`
+        # child_1 = parent_1[:index] + parent_2[index:]
+        # child_2 = parent_2[:index] + parent_1[index:]
+        return child1, child2
 
     def __get_dynamic_max_size_for_mutation(self, mol_fitness):
         if mol_fitness < 0.1: return 15
