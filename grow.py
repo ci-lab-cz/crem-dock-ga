@@ -655,7 +655,7 @@ def get_last_iter_from_db(db_fname):
     with sqlite3.connect(db_fname) as conn:
         cur = conn.cursor()
         res = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
-        if not res:
+        if res is None:
             return
         return res + 1
 
@@ -1246,8 +1246,6 @@ def main():
             tmpdir = args.tmpdir
         os.makedirs(tmpdir, exist_ok=True)
 
-    iteration = 1
-
     if args.plif is not None and (args.plif_protein is None or not os.path.isfile(args.plif_protein)):
         raise FileNotFoundError('PLIF pattern was specified but the protein file is missing or was not supplied. '
                                 'Calculation was aborted.')
@@ -1281,11 +1279,15 @@ def main():
         else:
             create_db(args.output)
             if args.mode == 'grow':
+                iteration = 1
                 make_docking = insert_starting_structures_to_db(args.input_frags, args.output, args.prefix)
-        if args.mode == 'grow':
-            with open(os.path.splitext(args.output)[0] + '.json', 'wt') as f:
-                json.dump(vars(args), f, sort_keys=True, indent=2)
+            else:
+                iteration = None
 
+        with open(os.path.splitext(args.output)[0] + '.json', 'wt') as f:
+            json.dump(vars(args), f, sort_keys=True, indent=2)
+
+        if args.mode == 'grow':
             while True:
                 res = make_iteration(dbname=args.output, iteration=iteration, protein_pdbqt=args.protein,
                                  protein_setup=args.protein_setup, ntop=args.ntop, nclust=args.nclust,

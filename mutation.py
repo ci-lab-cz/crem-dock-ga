@@ -90,13 +90,34 @@ class GeneticAlgorithm(object):
         current_population = []
 
         for n_chrom, mol_ids in res:
-            gene = self.__get_smimolfromdb(mol_ids.split(','))
-            individual = Chromosome(gene)
-            current_population.append(individual)
+            genes = self.__get_mol_from_db(mol_ids.split(','))
+            chromosome = Chromosome(genes)
+            current_population.append(chromosome)
+
+        self.current_population = current_population
+
+        # remove from next
+        # cur = self._conn.cursor()
+        # cur.execute("select * from mols limit 1")
+        # col_names = [i[0] for i in cur.description]
+        # if 'fcsp3_bm' not in col_names:
+        #     query = "ALTER TABLE mols ADD fcsp3_bm REAL"
+        #     cur.execute(query)
+        #     self._conn.commit()
+        #     for chromosome in self.current_population:
+        #         for gene in chromosome.genes:
+        #             mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa, fcsp3_bm = grow.calc_properties(gene)
+        #
+        #             cur.execute("""UPDATE mols
+        #                                    SET
+        #                                       fcsp3_bm  = ?
+        #                                    WHERE
+        #                                        id = ?
+        #                                 """, (fcsp3_bm, gene.GetProp('_Name')))
+        #             self._conn.commit()
 
         self.__make_docking()
-
-        self.current_generation = current_population
+        self.calculate_genes_fitness()
         self.calculate_population_fitness()
         self.rank_population()
 
@@ -560,9 +581,24 @@ class GeneticAlgorithm(object):
         :param kwargs: 
         :return: 
         '''
-        if self.n_iteration == 0:
+        if self.n_iteration is None:
+            #TODO rewrite
+            # 1) smi - get r
+            # input format
+            # smi:
+            # #1 more chose subset, convert to mol
+            # #2 less dupl
+            # #3 1 - mutation - generate +1000
+            # return list of mols
+            # save to db, read db, fill by all mols + random sample replacement=True for the rest free
+            # sdf
+            # only dupl not mutate
+            self.n_iteration = 0
+            t = time.time()
             self.__insert_random_starting_structures_to_db()
             self.__create_first_generation(**kwargs)
+            sys.stderr.write(f'TIME initial iteration iter{self.n_iteration}: {round(time.time() - t, 3)} sec\n')
+            sys.stderr.flush()
 
         for self.n_iteration in range(self.n_iteration + 1, self.generations + 1):
             t = time.time()
