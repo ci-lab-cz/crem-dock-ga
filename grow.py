@@ -1146,11 +1146,8 @@ def main():
     parser.add_argument('--min_freq', default=0, type=int,
                         help='the frequency of occurrence of the fragment in the source database.')
     parser.add_argument('--max_replacements', type=int, required=False, default=None,
-                        help='the maximum number of randomly chosen replacements. Default: None (all replacements).')
-    parser.add_argument('--min_atoms', default=1, type=int,
-                        help='the minimum number of atoms in the fragment which will replace H or will be mutated')
-    parser.add_argument('--max_atoms', default=10, type=int,
-                        help='the maximum number of atoms in the fragment which will replace H or will be mutated')
+                        help='used only for GROW. The maximum number of randomly chosen replacements. Default: None (all replacements).')
+
     parser.add_argument('-p', '--protein', metavar='protein.pdbqt', required=True, type=filepath_type,
                         help='input PDBQT file with a prepared protein.')
     parser.add_argument('-s', '--protein_setup', metavar='protein.log', required=True, type=filepath_type,
@@ -1176,6 +1173,10 @@ def main():
                              '4 - raking based on docking score/number heavy atoms of molecule and QED,'
                              '5 - ranking based on docking score and FCsp3_BM,'
                              '6 - ranking based docking score/number heavy atoms of molecule and FCsp3_BM.')
+    parser.add_argument('--min_atoms', default=1, type=int,
+                        help='the minimum number of atoms in the fragment which will replace H.')
+    parser.add_argument('--max_atoms', default=10, type=int,
+                        help='the maximum number of atoms in the fragment which will replace H.')
 #******************************Mutation**********************************************************************************
     parser.add_argument('--population_size', type=int, default=20, required=False,
                         help='Mutation: size of population')
@@ -1183,9 +1184,9 @@ def main():
                         help='Mutation:  number of generations to evolve.'
                              'If you want to continue from the previous last iteration (out db argument should be the '
                              'same as previous run) set the total number of generations you want to perform')
-    parser.add_argument('--crossover_probability', type=int, default=0.7, required=False,
+    parser.add_argument('--crossover_probability', type=float, default=0.7, required=False,
                         help='Mutation:  probability of crossover operation')
-    parser.add_argument('--mutation_probability', type=int, default=0.8, required=False,
+    parser.add_argument('--mutation_probability', type=float, default=0.05, required=False,
                         help='Mutation: probability of mutation operation')
     parser.add_argument('--elitism', action='store_true', default=False,
                         help='Mutation: conserve the best fitted chromosome to the new population')
