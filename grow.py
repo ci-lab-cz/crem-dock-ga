@@ -541,11 +541,13 @@ def create_db(fname):
              logp REAL,
              qed REAL,
              tpsa REAL,
+             fcsp3_bm REAL,
              rmsd REAL,
              plif_sim REAL,
              pdb_block TEXT,
              mol_block TEXT,
              protected_user_canon_ids TEXT DEFAULT NULL,
+             mol_fitness REAL,
              time TEXT
             )""")
     cur.execute("""CREATE TABLE IF NOT EXISTS tautomers
@@ -597,7 +599,7 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                     tmp = line.strip().split()
                     smi = Chem.CanonSmiles(tmp[0])
                     name = tmp[1] if len(tmp) > 1 else '000-' + str(i).zfill(6)
-                    mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa = calc_properties(Chem.MolFromSmiles(smi))
+                    mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa, fcsp3_bm = calc_properties(Chem.MolFromSmiles(smi))
                     data.append((f'{prefix}-{name}' if prefix else name,
                                  0,
                                  smi,
@@ -605,8 +607,9 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                                  mol_rtb,
                                  mol_logp,
                                  mol_qed,
-                                 mol_tpsa))
-            cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa']
+                                 mol_tpsa,
+                                 fcsp3_bm))
+            cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'fcsp3_bm']
         elif fname.lower().endswith('.sdf'):
             make_docking = False
             for i, mol in enumerate(Chem.SDMolSupplier(fname)):
@@ -621,7 +624,7 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                         # rdkit numeration starts with 0 and sdf numeration starts with 1
                         protected_user_ids = [int(idx) - 1 for idx in mol.GetProp('protected_user_ids').split(',')]
                         protected_user_canon_ids = ','.join(map(str, get_canon_for_atom_idx(mol, protected_user_ids)))
-                    mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa = calc_properties(mol)
+                    mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa, fcsp3_bm = calc_properties(mol)
                     data.append((f'{prefix}-{name}' if prefix else name,
                                  0,
                                  Chem.MolToSmiles(Chem.RemoveHs(mol), isomericSmiles=True),
@@ -630,6 +633,7 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                                  mol_logp,
                                  mol_qed,
                                  mol_tpsa,
+                                 fcsp3_bm,
                                  Chem.MolToMolBlock(mol),
                                  protected_user_canon_ids))
             cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'mol_block', 'protected_user_canon_ids']
@@ -859,7 +863,8 @@ def calc_properties(mol):
     logp = round(MolLogP(mol), 2)
     qed = round(QED.qed(mol), 3)
     tpsa = round(CalcTPSA(mol), 2)
-    return mw, rtb, logp, qed, tpsa
+    fcsp3_bm = round(CalcFractionCSP3(GetScaffoldForMol(mol)),3)
+    return mw, rtb, logp, qed, tpsa, fcsp3_bm
 
 
 def prep_data_for_insert(parent_mol, mol, n, iteration, rtb=float('inf'), mw=float('inf'), logp=float('inf'), prefix=None, maxIsomers=32):
@@ -874,7 +879,7 @@ def prep_data_for_insert(parent_mol, mol, n, iteration, rtb=float('inf'), mw=flo
     :return:
     """
     data = []
-    mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa = calc_properties(mol)
+    mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa, fcsp3_bm = calc_properties(mol)
     if mol_mw <= mw and mol_rtb <= rtb and mol_logp <= logp:
         isomers = get_isomers(mol, maxIsomers)
         for i, m in enumerate(isomers):
@@ -891,8 +896,8 @@ def prep_data_for_insert(parent_mol, mol, n, iteration, rtb=float('inf'), mw=flo
                 child_protected_canon_user_id = ','.join(map(str, get_canon_for_atom_idx(m, child_protected_user_id)))
 
             data.append((mol_id, iteration, Chem.MolToSmiles(Chem.RemoveHs(m), isomericSmiles=True), None,
-                         parent_mol.GetProp('_Name'), None, mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa, None, None,
-                         None, None, child_protected_canon_user_id, None))
+                         parent_mol.GetProp('_Name'), None, mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa, None, None, fcsp3_bm,
+                         None, None, child_protected_canon_user_id, None, None))
     return data
 
 
