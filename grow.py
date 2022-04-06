@@ -145,7 +145,7 @@ def update_db(conn, plif_ref=None, plif_protein_fname=None, ncpu=1, table_name='
             try:
                 parent_mol = parent_mols[parent_ids[mol_id]]
                 rms = get_rmsd(mol, parent_mol)
-            except KeyError:  # missing parent mol
+            except (KeyError, RuntimeError) as error:  # missing parent mol or cannot find MCS
                 pass
 
             cur.execute("""UPDATE mols
