@@ -1,6 +1,7 @@
 import copy
 import math
 from math import floor
+from multiprocessing import Pool
 import random as rand
 import sqlite3
 import os
@@ -13,6 +14,7 @@ from crem.crem import mutate_mol
 from rdkit.Chem import AllChem
 from rdkit import Chem
 from rdkit.Chem import DataStructs
+import time
 import grow
 from scripts import Docking
 
@@ -127,7 +129,7 @@ class GeneticAlgorithm(object):
         cur.close()
         return mols
 
-    def __get_add_isomermutation(self, parent_mol, mol, uniq=False):
+    def __get_prepared_isomermutation(self, parent_mol, mol):
         """
         get random isomer for mutation and add it to db
         :param parent_mol:
@@ -136,46 +138,46 @@ class GeneticAlgorithm(object):
         :return:
         """
         # get 1 prepared isomer
-        data = grow.prep_data_for_insert(parent_mol, mol, n=self.n_mol,
-                                         iteration=self.n_iteration,
-                                         rtb=float('inf'), mw=float('inf'),
-                                         logp=float('inf'), prefix=self.prefix,
-                                         maxIsomers=1)
-        if data:
-            # check if mol is up to preset mw+100, rtb+2, logP+2. Otherwise save to db but don't use in the next generation
-            mw_tec, rtb_tec, logp_tec = data[0][6], data[0][7], data[0][8]
-            if mw_tec > self.mw + 100 or rtb_tec > self.rtb + 2 or logp_tec > self.logp + 2:
-                return None
+        # data = grow.prep_data_for_insert(parent_mol, mol, n=self.n_mol,
+        #                                  iteration=self.n_iteration,
+        #                                  rtb=float('inf'), mw=float('inf'),
+        #                                  logp=float('inf'), prefix=self.prefix,
+        #                                  maxIsomers=1)
+        mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa, fcsp3_bm = grow.calc_properties(mol)
 
-            self.n_mol += 1
-            isomer_mol = Chem.MolFromSmiles(data[0][2])
-            isomer_mol.SetProp('__smi', data[0][2])
-            if data[0][14] is not None:
-                isomer_mol.SetProp('protected_user_canon_ids', str(data[0][14]))
+        if mol_mw <= self.mw + 100 or mol_rtb <= self.rtb + 2 or mol_logp <= self.logp + 2:
+            isomers = grow.get_isomers(mol, maxIsomers=1)
+            for i, m in enumerate(isomers):
+                smi = Chem.MolToSmiles(Chem.RemoveHs(m), isomericSmiles=True)
+                m = Chem.AddHs(m)
+                m.SetProp('__smi', smi)
+                m.SetDoubleProp('__mw', mol_mw)
+                # search by smi because mol_id can be different but not smi
+                # save canonical protected atom ids because we store mols as SMILES and lost original atom enumeraion
+                child_protected_canon_user_id = None
+                if parent_mol.HasProp('protected_user_canon_ids'):
+                    parent_protected_user_ids = grow.get_atom_idxs_for_canon(parent_mol, list(
+                        map(int, parent_mol.GetProp('protected_user_canon_ids').split(','))))
+                    child_protected_user_id = grow.get_child_protected_atom_ids(m, parent_protected_user_ids)
+                    child_protected_canon_user_id = ','.join(
+                        map(str, grow.get_canon_for_atom_idx(m, child_protected_user_id)))
+                if child_protected_canon_user_id:
+                    m.SetProp('protected_user_canon_ids', str(child_protected_canon_user_id))
 
-            # check if mol was generated previously and get its id
-            molid_prev_iter = self.__get_terms4mol([isomer_mol], ['id'], add_arg='limit 1')
-            if molid_prev_iter:
-                if uniq:
-                    return None
-                mol_id = molid_prev_iter[0][0]
-            else:
-                mol_id = data[0][0]
-                #add mol to db
-                grow.insert_db(self._conn, data)
-
-            isomer_mol.SetProp('_Name', str(mol_id))
-            return isomer_mol
+                data = [None, self.n_iteration, smi, None,
+                       parent_mol.GetProp('_Name'), None, mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa, fcsp3_bm, None,
+                       None, None, None, child_protected_canon_user_id, None, None]
+                return m, data
         else:
             return None
 
-    def __get_terms4mol(self, mols, terms, add_arg=None):
+    def __get_terms_for_mols(self, mols, terms, add_arg=None):
         """
         get fitness terms from db
         :param mols:
         :param terms:
         :param add_arg: str. Example: limit 1
-        :return: np.array has format like [(gene1_term1, gene1_term2..), (geneN_terms)]
+        :return: [(gene1_term1, gene1_term2..), (geneN_terms)]
         """
         cur = self._conn.cursor()
         terms_list = list(cur.execute(
@@ -184,19 +186,63 @@ class GeneticAlgorithm(object):
         cur.close()
         return terms_list
 
+    def __update_gene_fitness(self):
+        cur = self._conn
+        iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0] + 1
+        mol_ids = grow.get_docked_mol_ids(self._conn, iteration)
+        mols = self.__get_mol_from_db(mol_ids)
+        for m in mols:
+            mol_id = m.GetProp('_Name')
+            gene_fitness = round(self.fitness_gene_function(m, self._conn),3)
+            cur.execute(f"""UPDATE mols
+                               SET 
+                                   mol_fitness = ? 
+                               WHERE
+                                   id = ?
+                            """, (gene_fitness, mol_id))
+        self._conn.commit()
+
     def __make_docking(self, score_only=False):
         """
         Protonate, make docking and update db
         """
         if self.protonation:
             grow.add_protonation(conn=self._conn)
-
+        t = time.time()
         Docking.iter_docking(dbname=self.out_db, receptor_pdbqt_fname=self.protein_pdbqt,
                              protein_setup=self.protein_setup,
                              protonation=self.protonation, use_dask=self.use_dask, table_name='mols', ncpu=self.ncpu,
                              score_only=score_only)
+        sys.stderr.write(f'TIME Docking step  iter{self.n_iteration}: {round(time.time() - t, 3)} sec \n')
+        sys.stderr.flush()
+        # remove mols which cannot be docked
+        cur = self._conn.cursor()
+        t = time.time()
+        id_failed_docking = [i[0] for i in cur.execute(f"SELECT id FROM mols WHERE iteration = {self.n_iteration} AND docking_score IS NULL")]
+        cur.close()
+        if id_failed_docking:
+            sys.stderr.write(f'Warning. There are molecules which cannot be docked: {", ".join(id_failed_docking)} on the {self.n_iteration} iteration.'
+                             f'They will be replaced by random mol from the current chromosome.\n')
+            sys.stderr.flush()
+            for chromosome in self.current_population:
+                for idx, gene in enumerate(chromosome.genes):
+                    if gene.GetProp('_Name') in id_failed_docking:
+                        random_dupl_gene_idx = idx
+                        while random_dupl_gene_idx == idx:
+                            random_dupl_gene_idx = self.random.randrange(len(chromosome.genes))
+                        chromosome.genes[idx] = chromosome.genes[random_dupl_gene_idx]
 
+        sys.stderr.write(f'TIME Failed docking checking  iter{self.n_iteration}: {round(time.time() - t, 3)} sec \n')
+        sys.stderr.flush()
+
+        t = time.time()
         grow.update_db(self._conn, plif_ref=self.plif_list, plif_protein_fname=self.plif_protein, ncpu=self.ncpu)
+        sys.stderr.write(f'TIME update db plif rmsd step  iter{self.n_iteration}: {round(time.time() - t, 3)} sec \n')
+        sys.stderr.flush()
+        t = time.time()
+        self.__update_gene_fitness()
+        sys.stderr.write(f'TIME update gene fitness  iter{self.n_iteration}: {round(time.time() - t, 3)} sec \n')
+        sys.stderr.flush()
 
     def __accept_mutation(self, ev_term='docking_score'):
         """
@@ -204,21 +250,29 @@ class GeneticAlgorithm(object):
         :param ev_term:
         :return:
         """
-        for n in range(1, len(self.current_generation)):
-            individual = self.current_generation[n]
-            for mutation_position, mutation in individual.mutation:
-                mutated_member = individual.genes[mutation_position]
-                terms = dict(self.__get_terms4mol([mutated_member, mutation], terms=['smi', ev_term]))
-                activate_value = round(
-                    self.__sigmoid((terms[mutated_member.GetProp('__smi')] - terms[mutation.GetProp('__smi')])), 2)
+        for n in range(len(self.current_population)):
+            chromosome = self.current_population[n]
+            for mutation_position, mutation in chromosome.mutation:
+                mutated_member = chromosome.genes[mutation_position]
+                terms = dict(self.__get_terms_for_mols([mutated_member, mutation], terms=['id', ev_term]))
+                if mutation.GetProp('_Name') not in terms.keys():
+                    # update mol_id if mutation was obtain on the previous iter
+                    id_term = self.__get_terms_for_mols([mutation], terms=['id'])
+                    mutation.SetProp('_Name', id_term[0][0])
+                if terms[mutation.GetProp('_Name')] is None:
+                    continue
+                activate_value = round(self.__sigmoid((terms[mutated_member.GetProp('_Name')] - terms[mutation.GetProp('_Name')])), 2)
                 # if can accept
                 # TODO if mutation too good - better accept it? random until 0.8, or more iteration higher threshold
-                if self.random.random() < activate_value:
+                # if better accept always > 0.5 (sigmoid scaling)
+                if activate_value > 0.5 or self.random.random() < activate_value:
                     if self.verbose:
                         sys.stdout.write(f'Accepted mutation activation value: {activate_value}\n')
-                    self.current_generation[n].genes[mutation_position] = mutation
+                    # calculate gene Fitness
+                    mutation.SetDoubleProp('_Fitness', self.fitness_gene_function(mutation, self._conn))
+                    self.current_population[n].genes[mutation_position] = mutation
 
-    def __renumber_chromosome_db(self):
+    def __update_last_iter_db(self):
         cur = self._conn.cursor()
         for n, individual in enumerate(self.current_generation):
             id_list = ','.join([m.GetProp('_Name') for m in individual.genes])
@@ -250,23 +304,48 @@ class GeneticAlgorithm(object):
         child_2 = parent_2[:index] + parent_1[index:]
         return child_1, child_2
 
-    def __mutate_function(self, individual, max_attempt=10, **kwargs):
-        """Mutate the bit of a random index in an individual."""
-        mutate_index = self.random.randrange(len(individual))
-        mutated_mol = Chem.AddHs(individual[mutate_index])
+    def __get_dynamic_max_size_for_mutation(self, mol_fitness):
+        if mol_fitness < 0.1: return 15
+        if mol_fitness < 0.2: return 13
+        if mol_fitness < 0.3: return 11
+        if mol_fitness < 0.4: return 10
+        if mol_fitness < 0.5: return 8
+        if mol_fitness < 0.6: return 6
+        if mol_fitness < 0.7: return 4
+        if mol_fitness < 0.8: return 3
+        if mol_fitness > 0.8: return 2
+
+    def __get_optim_max_inc(self, mol, max_inc=2):
+        diff = self.mw - mol.GetDoubleProp('__mw')
+        return max(min(floor(diff / 14), max_inc), 0)  # will get an integer in the range from 0 to some number which is not larger than input max_inc
+
+    #log_sparse
+    def __get_mutated_mol(self, mol, batch_size=10, **kwargs):
+        '''
+        mutate mol
+        :param mol:
+        :param max_attempt:
+        :param batch_size: int
+        :param kwargs:
+        :return:
+        '''
+        mutated_mol = Chem.AddHs(mol)
         if mutated_mol.HasProp('protected_user_canon_ids'):
             protected_ids = grow.get_atom_idxs_for_canon(mol=mutated_mol, canon_idxs=list(
                 map(int, mutated_mol.GetProp('protected_user_canon_ids').split(','))))
         else:
             protected_ids = []
-        for _ in range(max_attempt):
-            res_mut = list(mutate_mol(mutated_mol, protected_ids=protected_ids, return_mol=True, max_replacements=1,
-                                      ncores=self.ncpu, db_name=self.db_fragment, **kwargs))
+        max_size = self.__get_dynamic_max_size_for_mutation(mutated_mol.GetDoubleProp('_Fitness'))
+        max_inc = self.__get_optim_max_inc(mutated_mol)
+        res_mut_list = list(mutate_mol(mutated_mol, protected_ids=protected_ids, return_mol=True, max_replacements=batch_size, max_size=max_size,
+                                  ncores=1, db_name=self.db_fragment, min_inc=-4, max_inc=max_inc, replace_cycles=False, **kwargs))
+        for n, res_mut in enumerate(res_mut_list, 1):
             if res_mut:
-                isomer_mut_mol = self.__get_add_isomermutation(parent_mol=mutated_mol, mol=res_mut[0][1], uniq=False)
-                if isomer_mut_mol is not None:
-                    return mutate_index, isomer_mut_mol
-
+                res = self.__get_prepared_isomermutation(parent_mol=mutated_mol, mol=res_mut[1])
+                if res is not None:
+                    isomer_mut_mol, prepared_data = res
+                    sys.stderr.write(f'Return successful mutation from the {n} time. iter{self.n_iteration}\n')
+                    return isomer_mut_mol, prepared_data
         return None
 
     def __random_selection(self, population):
@@ -331,8 +410,8 @@ class GeneticAlgorithm(object):
         """Calculate the fitness of every member of the given population using
         the supplied fitness_function.
         """
-        for individual in self.current_generation:
-            individual.fitness = self.fitness_function(individual.genes, self._conn)
+        for chromosome in self.current_population:
+            chromosome.fitness = self.fitness_function(chromosome.genes)
 
         self.__log_chromosome_db()
 
@@ -342,51 +421,96 @@ class GeneticAlgorithm(object):
         """
         self.current_generation.sort(key=attrgetter('fitness'), reverse=self.maximise_fitness)
 
+    def fill_new_chromosome(self,_, **kwargs):
+        parent_1 = copy.deepcopy(self.selection_function(self.current_population))
+        parent_2 = copy.deepcopy(self.selection_function(self.current_population))
+
+        child_1, child_2 = parent_1, parent_2
+        child_1.fitness, child_2.fitness = 0, 0
+        child_1.mutation, child_2.mutation = [], []
+
+        child_1.genes, child_2.genes = self.__crossover_function(parent_1.genes, parent_2.genes)
+
+        prepared_data_to_db_child1_list = []
+        prepared_data_to_db_child2_list = []
+
+        for idx in range(len(child_1.genes)):
+            if round(self.random.random(), 3) < self.mutation_probability:
+                res = self.__get_mutated_mol(child_1.genes[idx], **kwargs)
+                if res:
+                    child_1_mut, prepared_data = res
+                    prepared_data_to_db_child1_list.append(prepared_data)
+                    child_1.mutation.append((idx, child_1_mut))
+
+        for idx in range(len(child_2.genes)):
+                if round(self.random.random(), 3) < self.mutation_probability:
+                    res = self.__get_mutated_mol(child_2.genes[idx], **kwargs)
+                    if res:
+                        child_2_mut, prepared_data = res
+                        prepared_data_to_db_child2_list.append(prepared_data)
+                        child_2.mutation.append((idx, child_2_mut))
+
+        return child_1, child_2, prepared_data_to_db_child1_list, prepared_data_to_db_child2_list
+
+
     def __create_new_population(self, **kwargs):
         """Create a new population using the genetic operators (selection,
         crossover, and mutation) supplied.
         """
+        t1 = time.time()
         new_population = []
+        prepared_data_to_db_list = []
+        repeat_mutate = math.ceil((self.population_size if not self.elitism else self.population_size - 1) / 2)
 
         if self.elitism:
-            elite = copy.deepcopy(self.current_generation[0])
+            elite = copy.deepcopy(self.current_population[0])
             elite.mutation = []
             new_population.append(elite)
+        # sqlite3 connection cannot be pass to multiple pool
+        self._conn.close()
+        self._conn = None
 
-        while len(new_population) < self.population_size:
-            parent_1 = copy.deepcopy(self.selection_function(self.current_generation))
-            parent_2 = copy.deepcopy(self.selection_function(self.current_generation))
+        p = Pool(self.ncpu)
+        for child1, child2, prepared_data_child1, prepared_data_child2 in p.imap(self.fill_new_chromosome, range(repeat_mutate)):
+            for n, child_mutation in enumerate(child1.mutation):
+                mol_id = str(self.n_iteration).zfill(3) + '-' + str(self.n_mol).zfill(6) + '-' + str(0).zfill(2)
+                if self.prefix:
+                    mol_id = f'{self.prefix}-{mol_id}'
+                child1.mutation[n][1].SetProp('_Name', mol_id)
+                prepared_data_child1[n][0] = mol_id
+                self.n_mol += 1
+            new_population.append(child1)
+            prepared_data_to_db_list.extend(prepared_data_child1)
 
-            child_1, child_2 = parent_1, parent_2
-            child_1.fitness, child_2.fitness = 0, 0
-            child_1.mutation, child_2.mutation = [], []
-
-            can_crossover = self.random.random() < self.crossover_probability
-            can_mutate = self.random.random() < self.mutation_probability
-
-            if can_crossover:
-                child_1.genes, child_2.genes = self.__crossover_function(parent_1.genes, parent_2.genes)
-
-            if can_mutate:
-                part_mutated = round(self.random.random(), 1)
-                # self.random.uniform(0.1,0.5)
-                for n in range(round(part_mutated * len(child_1.genes))):
-                    # or return (None, None) and filter it later
-                    child1_mut = self.__mutate_function(child_1.genes, **kwargs)
-                    child2_mut = self.__mutate_function(child_2.genes, **kwargs)
-                    if child1_mut:
-                        child_1.mutation.append(child1_mut)
-                    if child2_mut:
-                        child_2.mutation.append(child2_mut)
-
-            new_population.append(child_1)
             if len(new_population) < self.population_size:
-                new_population.append(child_2)
+                for n, child_mutation in enumerate(child2.mutation):
+                    mol_id = str(self.n_iteration).zfill(3) + '-' + str(self.n_mol).zfill(6) + '-' + str(0).zfill(2)
+                    if self.prefix:
+                        mol_id = f'{self.prefix}-{mol_id}'
+                    child2.mutation[n][1].SetProp('_Name', mol_id)
+                    prepared_data_child2[n][0] = mol_id
+                    prepared_data_to_db_list.extend(prepared_data_child2)
+                    self.n_mol += 1
+                new_population.append(child2)
+                prepared_data_to_db_list.extend(prepared_data_child2)
 
+
+        p.close()
+        self._conn = sqlite3.connect(self.out_db)
+
+        grow.insert_db(self._conn, prepared_data_to_db_list)
+        sys.stderr.write(f'TIME fill new_population iter{self.n_iteration}: {round(time.time() - t1, 3)} sec\n')
+        t1 = time.time()
         self.__make_docking()
-        self.current_generation = new_population
+        sys.stderr.write(f'TIME docking iter{self.n_iteration}: {round(time.time() - t1, 3)} sec\n')
+        self.current_population = new_population
+        t1 = time.time()
         self.__accept_mutation()
-        self.__renumber_chromosome_db()
+        sys.stderr.write(f'TIME accept mutation iter{self.n_iteration}: {round(time.time() - t1, 3)} sec\n')
+        t1 = time.time()
+        self.__update_last_iter_db()
+        sys.stderr.write(f'TIME update db rmsd iter{self.n_iteration}: {round(time.time() - t1, 3)} sec\n')
+        sys.stderr.flush()
 
     def __create_first_generation(self, **kwargs):
         """Create the first population, calculate the population's fitness and
@@ -417,11 +541,19 @@ class GeneticAlgorithm(object):
         """Create subsequent populations, calculate the population fitness and
         rank the population by fitness in the order specified.
         """
+        t1=time.time()
         self.__create_new_population(**kwargs)
+        sys.stderr.write(f'TIME create_new_population iter{self.n_iteration}: {round(time.time()-t1, 3)} sec\n')
+        t1 = time.time()
         self.calculate_population_fitness()
+        sys.stderr.write(f'TIME calculate fitness iter{self.n_iteration}: {round(time.time() - t1, 3)} sec\n')
+        t1 = time.time()
         self.rank_population()
+        sys.stderr.write(f'TIME rank fitness iter{self.n_iteration}: {round(time.time() - t1, 3)} sec\n')
+        sys.stderr.flush()
         if self.verbose:
-            sys.stdout.write("Iteration: {0}. Fitness: {1}\n".format(self.n_iteration, self.best_individual()[0]))
+            sys.stdout.write("Iteration: {0}. Fitness: {1}\n".format(self.n_iteration, self.best_chromosome()[0]))
+            sys.stderr.flush()
 
     def run(self, **kwargs):
         '''
@@ -433,7 +565,10 @@ class GeneticAlgorithm(object):
             self.__create_first_generation(**kwargs)
 
         for self.n_iteration in range(self.n_iteration + 1, self.generations + 1):
+            t = time.time()
             self.create_next_generation(**kwargs)
+            sys.stderr.write(f'TIME finish iteration iter{self.n_iteration}: {round(time.time()-t, 3)} sec\n')
+            sys.stderr.flush()
 
     def __get_random_set(self, input_list):
         n_chosen_mols = self.population_size * self.max_gene_len

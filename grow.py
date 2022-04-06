@@ -1,3 +1,4 @@
+import time
 import argparse
 import json
 import os
@@ -1224,6 +1225,7 @@ def main():
                         help='number of cpus.')
 
     args = parser.parse_args()
+    t = time.time()
 
     if args.mode == 'grow':
         if args.algorithm in [2, 3] and (args.nclust * args.ntop > 20):
@@ -1316,7 +1318,7 @@ def main():
                 g.n_iteration = iteration-1
                 g.restore_chromosomes_fromdb()
 
-            g.run(radius=args.radius, min_freq=args.min_freq, min_size=args.min_atoms, max_size=args.max_atoms)
+            g.run(radius=args.radius, min_freq=args.min_freq, min_size=args.min_atoms)
 
     finally:
         if args.mode == 'grow':
@@ -1327,7 +1329,7 @@ def main():
                 iteration = g.n_iteration
             else:
                 iteration = 0
-        sys.stderr.write(f'{iteration} iterations were completed successfully\n')
+        sys.stderr.write(f'{iteration} iterations were completed successfully. Running Time: {round(time.time()-t,3)}sec\n')
 
 
 if __name__ == '__main__':
