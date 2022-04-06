@@ -621,8 +621,7 @@ class GeneticAlgorithm(object):
         n_chosen_mols = self.population_size * self.max_gene_len
         n_input_mols = len(input_list)
         if n_input_mols > n_chosen_mols:
-            n_random_idxs = self.random.sample(range(n_input_mols), n_chosen_mols)
-            return [input_list[n] for n in n_random_idxs]
+            return list(self.random.sample(input_list, n_chosen_mols))
         else:
             return input_list
 
@@ -634,19 +633,23 @@ class GeneticAlgorithm(object):
         elif input_suffix == '.sdf':
             input_list = list(Chem.SDMolSupplier(self.fname))
         else:
-            raise ValueError('input file with fragments has unrecognizable extension. '
+            raise ValueError('input file with fragments has unrecognizable extension.'
                              'Only SMI, SMILES and SDF are allowed.')
         if len(input_list) > 1:
             random_set = self.__get_random_set(input_list)
-            with tempfile.NamedTemporaryFile(suffix=input_suffix, mode='w', encoding='utf-8') as tmp:
-                if input_suffix in ['.smi', 'smiles']:
-                    tmp.writelines(['\n'.join(random_set)])
-                elif input_suffix == '.sdf':
-                    writer = Chem.SDWriter(tmp.name)
-                    for m in random_set:
-                        writer.write(m)
-                    writer.close()
+            try:
+                with tempfile.NamedTemporaryFile(suffix=input_suffix, dir=os.path.dirname(self.out_db), mode='w', encoding='utf-8', delete=False) as tmp:
+                    if input_suffix in ['.smi', 'smiles']:
+                        tmp.writelines([''.join(random_set)])
+                    elif input_suffix == '.sdf':
+                        writer = Chem.SDWriter(tmp.name)
+                        for m in random_set:
+                            writer.write(m)
+                        writer.close()
+
                 grow.insert_starting_structures_to_db(tmp.name, self.out_db, self.prefix)
+            finally:
+                os.remove(tmp.name)
         else:
             grow.insert_starting_structures_to_db(self.fname, self.out_db, self.prefix)
 
