@@ -64,7 +64,6 @@ class GeneticAlgorithm(object):
         self.n_mol = 0
 
         self.tournament_size = self.population_size // 10
-        self.selection_function = self.__tournament_selection
 
         self.protein_pdbqt = protein_pdbqt
         self.protein_setup = protein_setup
@@ -295,22 +294,22 @@ class GeneticAlgorithm(object):
 
     def __update_last_iter_db(self):
         cur = self._conn.cursor()
-        for n, individual in enumerate(self.current_generation):
-            id_list = ','.join([m.GetProp('_Name') for m in individual.genes])
+        for n, chromosome in enumerate(self.current_population):
+            id_list = ','.join([m.GetProp('_Name') for m in chromosome.genes])
             cur.execute(
-                fr"""INSERT OR REPLACE INTO zgenetics_iter (chromosome_id, chromosome_set) VAlUES({n},'{id_list}')""")
+                f"""INSERT OR REPLACE INTO zgenetics_iter (chromosome_id, chromosome_set) VAlUES({n},'{id_list}')""")
         self._conn.commit()
         cur.close()
 
     # Log info
     def __log_chromosome_db(self):
         cur = self._conn.cursor()
-        for n, individual in enumerate(self.current_generation):
-            id_list = ','.join([m.GetProp('_Name') for m in individual.genes])
-            smi_list = ','.join([m.GetProp('__smi') for m in individual.genes])
+        for n, chromosome in enumerate(self.current_population):
+            id_list = ','.join([m.GetProp('_Name') for m in chromosome.genes])
+            smi_list = ','.join([m.GetProp('__smi') for m in chromosome.genes])
             cur.execute(
-                fr"""INSERT OR REPLACE INTO zgenetics_log (iteration, chromosome_id, chromosome_set, chromosome_smiset, fitness)
-                                VAlUES({self.n_iteration}, {n}, '{id_list}', '{smi_list}', {individual.fitness})""")
+                f"""INSERT OR REPLACE INTO zgenetics_log (iteration, chromosome_id, chromosome_set, chromosome_smiset, fitness)
+                                VAlUES({self.n_iteration}, {n}, '{id_list}', '{smi_list}', {chromosome.fitness})""")
         self._conn.commit()
         cur.close()
 
@@ -373,8 +372,8 @@ class GeneticAlgorithm(object):
         """Select and return a random member of the population."""
         return self.random.choice(population)
 
-    def __tournament_selection(self, population):
-        """Select a random number of individuals from the population and
+    def selection_function(self, population):
+        """Select a random number of chromosomes from the population and
         return the fittest member of them all.
         """
         if self.tournament_size == 0:
@@ -384,11 +383,11 @@ class GeneticAlgorithm(object):
             key=attrgetter('fitness'), reverse=self.maximise_fitness)
         return members[0]
 
-    def __create_individual(self, num_chromosome, max_attempt=10, **kwargs):
+    def __create_chromosome(self, id_chromosome, max_attempt=10, **kwargs):
         """Create a candidate solution representation.
         :returns: candidate solution representation as a list
         """
-        data = []
+        chromosome_data, prepared_data_to_db_list = [], []
         if len(self.initial_data) == 1:
             sys.stderr.write('Initial population: Using mutated input data\n')
             sys.stderr.flush()
@@ -399,21 +398,24 @@ class GeneticAlgorithm(object):
             else:
                 protected_ids = []
             n = 0
-            while len(data) < self.max_gene_len:
+            while len(chromosome_data) < self.max_gene_len:
                 if n > self.max_gene_len * max_attempt:
                     break
                 res_mut = list(mutate_mol(initial_mol, protected_ids=protected_ids,
                                           max_replacements=1, return_mol=True,
-                                          db_name=self.db_fragment, **kwargs))
-                isomer_mol = self.__get_add_isomermutation(parent_mol=initial_mol, mol=res_mut[0][1], uniq=True)
-                if isomer_mol:
-                    data.append(isomer_mol)
+                                          db_name=self.db_fragment, replace_cycles=True, **kwargs))
+                res = self.__get_prepared_isomermutation(parent_mol=initial_mol, mol=res_mut[0][1])
+                if res:
+                    isomer_mol, prepared_data = res
+                    chromosome_data.append(isomer_mol)
+                    prepared_data_to_db_list.append(prepared_data)
                 n += 1
+            grow.insert_db(self._conn, prepared_data_to_db_list)
         else:
             sys.stderr.write('Initial population: Using input data\n')
             sys.stderr.flush()
-            data = self.initial_data[num_chromosome * self.max_gene_len:num_chromosome * self.max_gene_len + self.max_gene_len]
-        return data
+            chromosome_data = self.initial_data[id_chromosome * self.max_gene_len:id_chromosome * self.max_gene_len + self.max_gene_len]
+        return chromosome_data
 
     def __create_initial_population(self, **kwargs):
         """Create members of the first population randomly.
@@ -421,11 +423,19 @@ class GeneticAlgorithm(object):
         initial_population = []
 
         for n in range(self.population_size):
-            genes = self.__create_individual(num_chromosome=n, **kwargs)
-            individual = Chromosome(genes)
-            initial_population.append(individual)
-        self.current_generation = initial_population
-        self.__renumber_chromosome_db()
+            genes = self.__create_chromosome(id_chromosome=n, **kwargs)
+            chromosome = Chromosome(genes)
+            initial_population.append(chromosome)
+        self.current_population = initial_population
+
+    def calculate_genes_fitness(self):
+        """Calculate the fitness of every gene of the each chromosome for the current population using
+        the supplied fitness_gene_function.
+        """
+        for chromosome in self.current_population:
+            for gene in chromosome.genes:
+                if not gene.HasProp('_Fitness'):
+                    gene.SetDoubleProp('_Fitness', self.fitness_gene_function(gene, self._conn))
 
     def calculate_population_fitness(self):
         """Calculate the fitness of every member of the given population using
@@ -440,7 +450,7 @@ class GeneticAlgorithm(object):
         """Sort the population by fitness according to the order defined by
         maximise_fitness.
         """
-        self.current_generation.sort(key=attrgetter('fitness'), reverse=self.maximise_fitness)
+        self.current_population.sort(key=attrgetter('fitness'), reverse=self.maximise_fitness)
 
     def fill_new_chromosome(self,_, **kwargs):
         parent_1 = copy.deepcopy(self.selection_function(self.current_population))
@@ -539,7 +549,7 @@ class GeneticAlgorithm(object):
         """
         cur = self._conn.cursor()
         initial_mol_ids = [i[0] for i in cur.execute(f"SELECT id FROM mols WHERE iteration = 0")]
-        self.initial_data = self.__get_smimolfromdb(mol_ids=initial_mol_ids)
+        self.initial_data = self.__get_mol_from_db(mol_ids=initial_mol_ids)
         if len(self.initial_data) > 1:
             random_idxs = list(range(len(self.initial_data)))
             while len(random_idxs) < self.population_size * self.max_gene_len:
@@ -553,6 +563,7 @@ class GeneticAlgorithm(object):
 
         # in case if single molecule from sdf or smiles were provided - initial molecules were obtained by mutation procedure and should be docked properly
         self.__make_docking()
+        self.__update_last_iter_db()
         self.n_iteration = 1
         self.calculate_genes_fitness()
         self.calculate_population_fitness()
@@ -639,21 +650,21 @@ class GeneticAlgorithm(object):
         else:
             grow.insert_starting_structures_to_db(self.fname, self.out_db, self.prefix)
 
-    def best_individual(self):
-        """Return the individual with the best fitness in the current
+    def best_chromosome(self):
+        """Return the chromosome with the best fitness in the current
         generation.
         """
-        best = self.current_generation[0]
+        best = self.current_population[0]
         return best.fitness, best.genes
 
     def last_generation(self):
         """Return members of the last generation as a generator function."""
         return ((member.fitness, member.genes) for member
-                in self.current_generation)
+                in self.current_population)
 
 
 class Chromosome(object):
-    """ Chromosome class that encapsulates an individual's fitness and solution
+    """ Chromosome class that encapsulates an chromosome's fitness and solution
     representation.
     """
 
@@ -661,7 +672,7 @@ class Chromosome(object):
         """Initialise the Chromosome."""
         self.genes = genes
         self.fitness = 0
-        self.mutation = []
+        self.mutation = [] # list of the tuples (mutate_index, mutated_mol)
 
     def __repr__(self):
         """Return initialised Chromosome representation in human readable form.
