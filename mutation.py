@@ -319,10 +319,9 @@ class GeneticAlgorithm(object):
         :param parent_2: candidate solution representation (list)
         :returns: tuple containing two children
         """
-        crossover_random_part = round(self.random.uniform(0, self.crossover_probability)*min(len(parent_1), len(parent_2)))
-        print(crossover_random_part)
-        idxs_random_child1 = self.random.sample(range(len(parent_1)), crossover_random_part)
-        idxs_random_child2 = self.random.sample(range(len(parent_2)), crossover_random_part)
+        crossover_random_part = round(rand.uniform(0, self.crossover_probability)*min(len(parent_1), len(parent_2)))
+        idxs_random_child1 = rand.sample(range(len(parent_1)), crossover_random_part)
+        idxs_random_child2 = rand.sample(range(len(parent_2)), crossover_random_part)
         child1, child2 = parent_1, parent_2
         for id1, id2 in zip(idxs_random_child1, idxs_random_child2):
             child1[id2], child2[id1] = parent_2[id2], parent_1[id1]
@@ -376,17 +375,13 @@ class GeneticAlgorithm(object):
                     return isomer_mut_mol, prepared_data
         return None
 
-    def __random_selection(self, population):
-        """Select and return a random member of the population."""
-        return self.random.choice(population)
-
     def selection_function(self, population):
         """Select a random number of chromosomes from the population and
         return the fittest member of them all.
         """
         if self.tournament_size == 0:
             self.tournament_size = 2
-        members = self.random.sample(population, self.tournament_size)
+        members = rand.sample(population, self.tournament_size)
         members.sort(
             key=attrgetter('fitness'), reverse=self.maximise_fitness)
         return members[0]
@@ -474,7 +469,7 @@ class GeneticAlgorithm(object):
         prepared_data_to_db_child2_list = []
 
         for idx in range(len(child_1.genes)):
-            if round(self.random.random(), 3) < self.mutation_probability:
+            if round(rand.random(), 3) < self.mutation_probability:
                 res = self.__get_mutated_mol(child_1.genes[idx], **kwargs)
                 if res:
                     child_1_mut, prepared_data = res
@@ -482,7 +477,7 @@ class GeneticAlgorithm(object):
                     child_1.mutation.append((idx, child_1_mut))
 
         for idx in range(len(child_2.genes)):
-                if round(self.random.random(), 3) < self.mutation_probability:
+                if round(rand.random(), 3) < self.mutation_probability:
                     res = self.__get_mutated_mol(child_2.genes[idx], **kwargs)
                     if res:
                         child_2_mut, prepared_data = res
