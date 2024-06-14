@@ -8,8 +8,8 @@ from rdkit import Chem
 from rdkit.Chem.EnumerateStereoisomers import StereoEnumerationOptions, EnumerateStereoisomers
 
 
-def get_isomers(mol):
-    opts = StereoEnumerationOptions(tryEmbedding=True, maxIsomers=32)
+def get_isomers(mol, maxIsomers=32):
+    opts = StereoEnumerationOptions(tryEmbedding=True, maxIsomers=maxIsomers)
     # this is a workaround for rdkit issue - if a double bond has STEREOANY it will cause errors at
     # stereoisomer enumeration, we replace STEREOANY with STEREONONE in these cases
     try:

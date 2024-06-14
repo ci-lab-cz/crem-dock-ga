@@ -174,7 +174,7 @@ def calc_properties(mol):
     return mw, rtb, logp, qed, tpsa
 
 
-def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_logp, max_tpsa, prefix):
+def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_logp, max_tpsa, prefix, maxIsomers=32):
     """
 
     :param parent_mol:
@@ -186,12 +186,13 @@ def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_log
     :param max_logp: maximum allowed logP
     :param max_tpsa: maximum allowed TPSA
     :param prefix: string which will be added to all names
+    :param maxIsomers: max number of isomers to generate
     :return:
     """
     data = []
     mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa = calc_properties(mol)
     if mol_mw <= max_mw and mol_rtb <= max_rtb and mol_logp <= max_logp and mol_tpsa <= max_tpsa:
-        isomers = get_isomers(mol)
+        isomers = get_isomers(mol, maxIsomers=maxIsomers)
         for i, m in enumerate(isomers):
             mol_id = str(iteration).zfill(3) + '-' + str(n).zfill(6) + '-' + str(i).zfill(2)
             if prefix:
