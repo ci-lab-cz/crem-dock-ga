@@ -44,6 +44,53 @@ def create_db(fname, args, args_to_save):
     conn.close()
 
 
+def add_genetics_columns(fname):
+    conn = sqlite3.connect(fname)
+    cur = conn.cursor()
+    # cur.execute("PRAGMA journal_mode=WAL")
+    cur.execute("ALTER TABLE mols ADD fcsp3_bm REAL")
+    cur.execute("ALTER TABLE mols ADD mol_fitness REAL DEFAULT NULL")
+    cur.execute("""CREATE TABLE IF NOT EXISTS zgenetics_iteration
+            (
+              chromosome_id INTEGER PRIMARY KEY,
+              chromosome_set TEXT
+            )""")
+
+    cur.execute("""CREATE TABLE IF NOT EXISTS zgenetics_log
+                (
+                 iteration INTEGER,
+                 chromosome_id INTEGER,
+                 chromosome_set TEXT,
+                 chromosome_smiset TEXT,
+                 fitness REAL
+                )""")
+    conn.commit()
+    conn.close()
+
+def update_mutation_db(fname):
+    conn = sqlite3.connect(fname)
+    cur = conn.cursor()
+    # cur.execute("PRAGMA journal_mode=WAL")
+    cur.execute("ALTER TABLE mols ADD INTEGER")
+    conn.commit()
+    conn.close()
+
+def get_min_max_terms(conn, terms):
+    cur = conn.cursor()
+    min_res = list(cur.execute(f"SELECT {','.join([f'min({i})' for i in terms])} FROM mols"))[0]
+    max_res = list(cur.execute(f"SELECT {','.join([f'max({i})' for i in terms])} FROM mols"))[0]
+    return min_res, max_res
+
+
+def update_mol_fitness_db(cur, gene_fitness, mol_id):
+    cur.execute(f"""UPDATE mols
+                        SET
+                            mol_fitness = ?
+                        WHERE
+                            id = ?
+                         """, (gene_fitness, mol_id))
+    cur.commit()
+
 def insert_starting_structures_to_db(fname, db_fname, prefix):
     """
 
