@@ -90,10 +90,15 @@ class GeneticAlgorithm(object):
         self.max_logp = max_logp
         self.max_tpsa = max_tpsa
 
-        self.max_mw_range = 100
-        self.max_rtb_range = 2
-        self.max_logp_range = 2
-        self.max_tpsa_range = 100
+        # self.max_mw_range = 100
+        # self.max_rtb_range = 2
+        # self.max_logp_range = 2
+        # self.max_tpsa_range = 100
+        #
+        self.max_mw_range = 0
+        self.max_rtb_range = 0
+        self.max_logp_range = 0
+        self.max_tpsa_range = 0
 
         self.protonation = protonation
         self.plif_list = plif_list
