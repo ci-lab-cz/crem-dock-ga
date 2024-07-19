@@ -510,7 +510,11 @@ class GeneticAlgorithm(object):
                 data_to_insert_mol = self.prep_data_to_insert_from_mutation(parent_mol=mol_to_mutate,
                                                                             mol=mutated_mol,
                                                                             n=self.n_mol+1,
-                                                                            iteration=self.n_iteration)[0]
+                                                                            iteration=self.n_iteration)
+                if not data_to_insert_mol:
+                    continue
+                else:
+                    data_to_insert_mol = data_to_insert_mol[0]
 
                 mutated_mol_id, mutated_smi, mutated_mw = (data_to_insert_mol[0],
                                                            data_to_insert_mol[2],
