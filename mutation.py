@@ -929,14 +929,15 @@ def logistic_func(x, k, midpoint, not_return_zero=False):
     else:
         return y
 
-def get_optimal_curve_rate(x_worst, x_best, midpoint, max_activation_value = 0.8):
+def get_optimal_curve_rate(x_worst, x_best, midpoint, max_activation_value = 0.9):
     # Initial guess for parameter k (curve rate) by  L and x0 (midpoint)
+    logging.debug(x_worst, x_best, midpoint)
     x_data = np.array([x_worst, x_best])
     y_data = np.array([0, max_activation_value])
     # Fit sigmoid function to the data
     func = partial(logistic_func, midpoint=midpoint)
     print(midpoint, x_data, y_data)
-    params, covariance = curve_fit(func, x_data, y_data, maxfev=100000)
+    params, covariance = curve_fit(f=func, xdata=x_data, ydata=y_data, maxfev=100000)
     return params[0]
 
 def fitness_gene(terms, dynamic_sigmoid_param_dict):
