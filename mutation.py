@@ -170,7 +170,7 @@ class GeneticAlgorithm(object):
 
     def __get_mol_from_db(self, mol_ids):
         cur = self._conn.cursor()
-        sql = f'SELECT id, smi, protected_user_canon_ids, mw, mol_fitness FROM mols WHERE id IN ({",".join("?" * len(mol_ids))})'
+        sql = f'SELECT id, smi, protected_user_canon_ids, mw, mol_fitness, docking_score FROM mols WHERE id IN ({",".join("?" * len(mol_ids))})'
         mols = []
         for items in cur.execute(sql, mol_ids):
             m = Chem.MolFromSmiles(items[1])
@@ -183,6 +183,8 @@ class GeneticAlgorithm(object):
             m.SetDoubleProp('__mw', float(items[3]))
             if items[4] is not None:
                 m.SetDoubleProp('_Fitness', float(items[4]))
+            if items[5] is not None:
+                m.SetDoubleProp('_DockingScore', float(items[5]))
             if items[2] is not None:
                 m.SetProp('protected_user_canon_ids', items[2])
             m = Chem.AddHs(m)
@@ -408,6 +410,8 @@ class GeneticAlgorithm(object):
                     # calculate gene Fitness
                     mutation.SetDoubleProp('_Fitness', float(self.__get_terms_for_mols(mols=[mutation],
                                                                                  terms=['mol_fitness'])[0][0]))
+                    mutation.SetDoubleProp('_DockingScore', float(self.__get_terms_for_mols(mols=[mutation],
+                                                                                 terms=['docking_score'])[0][0]))
                     self.current_population[n].genes[mutation_position] = mutation
 
     def __update_last_iteration_db(self):
@@ -449,16 +453,24 @@ class GeneticAlgorithm(object):
         # child_2 = parent_2[:index] + parent_1[index:]
         return child1, child2
 
-    def __get_dynamic_max_size_for_mutation(self, mol_fitness):
-        if mol_fitness < 0.1: return 15
-        if mol_fitness < 0.2: return 13
-        if mol_fitness < 0.3: return 11
-        if mol_fitness < 0.4: return 10
-        if mol_fitness < 0.5: return 8
-        if mol_fitness < 0.6: return 6
-        if mol_fitness < 0.7: return 4
-        if mol_fitness < 0.8: return 3
-        if mol_fitness > 0.8: return 2
+    def __get_dynamic_max_size_for_mutation(self, mol_fitness=None, docking_score=None):
+        if mol_fitness:
+            if mol_fitness < 0.1: return 15
+            if mol_fitness < 0.2: return 13
+            if mol_fitness < 0.3: return 11
+            if mol_fitness < 0.4: return 10
+            if mol_fitness < 0.5: return 8
+            if mol_fitness < 0.6: return 6
+            if mol_fitness < 0.7: return 4
+            if mol_fitness < 0.8: return 3
+            if mol_fitness > 0.8: return 2
+        if docking_score:
+            if docking_score > -5: return 15
+            if docking_score > -7: return 10
+            if docking_score > -9: return 6
+            if mol_fitness > -12: return 4
+            if mol_fitness > -15: return 3
+            if mol_fitness < -15: return 2
 
     def __get_optim_max_inc(self, mol, max_inc=2):
         diff = self.max_mw - mol.GetDoubleProp('__mw')
@@ -533,7 +545,7 @@ class GeneticAlgorithm(object):
         #
         # res = tuple(m for smi, m in res)
 
-        max_size = self.__get_dynamic_max_size_for_mutation(mol_to_mutate.GetDoubleProp('_Fitness'))
+        max_size = self.__get_dynamic_max_size_for_mutation(docking_score=mol_to_mutate.GetDoubleProp('_DockingScore'))
         max_inc = self.__get_optim_max_inc(mol_to_mutate)
 
         # TODO check
