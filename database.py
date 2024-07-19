@@ -82,14 +82,15 @@ def get_min_max_terms(conn, terms):
     return min_res, max_res
 
 
-def update_mol_fitness_db(cur, gene_fitness, mol_id):
-    cur.execute(f"""UPDATE mols
-                        SET
-                            mol_fitness = ?
-                        WHERE
-                            id = ?
-                         """, (gene_fitness, mol_id))
-    cur.commit()
+def update_mol_fitness_db(conn, fitness_list):
+    for mol_id, gene_fitness in fitness_list:
+        conn.execute(f"""UPDATE mols
+                            SET
+                                mol_fitness = ?
+                            WHERE
+                                id = ?
+                             """, (gene_fitness, mol_id))
+    conn.commit()
 
 def insert_starting_structures_to_db(fname, db_fname, prefix):
     """
