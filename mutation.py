@@ -1075,8 +1075,8 @@ def main():
                         help='Mutation: conserve the best fitted chromosome to the new population')
     parser.add_argument('--gene_len', type=int, default=20, required=False,
                         help='Mutation: maximum lengh of each gene')
-    parser.add_argument('--maximise_fitness', action='store_true', default=False,
-                        help='Mutation: to maximise fitness. Default: to minimize')
+    parser.add_argument('--minimize_fitness', action='store_true', default=False,
+                        help='To minimize fitness. Default: to maximise')
 
     parser.add_argument('--rmsd', type=float, default=2, required=False,
                         help='maximum allowed RMSD value relative to a parent compound to pass on the next iteration.')
@@ -1184,7 +1184,7 @@ def main():
                                       elitism=args.elitism,
                                       crossover_probability=args.crossover_probability,
                                       mutation_probability=args.mutation_probability,
-                                      maximise_fitness=args.maximise_fitness,
+                                      maximise_fitness=not args.minimize_fitness,
                                       max_chromosome_size=args.gene_len,
                                       max_mw=args.mw, max_rmsd=args.rmsd, max_rtb=args.rtb,
                                       max_logp=args.logp, max_tpsa=args.tpsa,
