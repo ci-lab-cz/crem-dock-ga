@@ -1062,7 +1062,7 @@ def main():
     parser.add_argument('--protonation', default=None, required=False, choices=['chemaxon', 'pkasolver'],
                         help='choose a protonation program supported by EasyDock.')
     parser.add_argument('--population_size', type=int, default=20, required=False,
-                        help='Mutation: size of population')
+                        help='Mutation: size of population. The value cannot be less than 3.')
     parser.add_argument('--n_iterations', type=int, default=5, required=False,
                         help='Mutation:  number of generations to evolve.'
                              'If you want to continue from the previous last iteration (out db argument should be the '
