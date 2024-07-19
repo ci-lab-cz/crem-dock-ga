@@ -343,7 +343,9 @@ class GeneticAlgorithm(object):
         # logging.debug(f'iteration {self.n_iteration}, docked mols count: {mol_data.shape[0]}')
 
         self.__update_not_docked_mols()
-        self.__update_gene_fitness()
+        update_all_fitnesses = self._update_gene_fitness()
+        if update_all_fitnesses:
+            self.calculate_genes_fitness(update=True)
 
         # if self.protonation:
         #     grow.add_protonation(conn=self._conn)
@@ -666,15 +668,18 @@ class GeneticAlgorithm(object):
             initial_population.append(chromosome)
         self.current_population = initial_population
 
-    def calculate_genes_fitness(self):
+    def calculate_genes_fitness(self, update=False):
         """Calculate the fitness of every gene of the each chromosome for the current population using
         the supplied fitness_gene_function.
         """
         for chromosome in self.current_population:
             for gene in chromosome.genes:
-                if not gene.HasProp('_Fitness'):
+                if not gene.HasProp('_Fitness') or update:
                     gene.SetDoubleProp('_Fitness', float(self.__get_terms_for_mols(mols=[gene],
                                                                                terms=['mol_fitness'])[0][0]))
+                if not gene.HasProp('_DockingScore'):
+                    gene.SetDoubleProp('_DockingScore', float(self.__get_terms_for_mols(mols=[gene],
+                                                                                   terms=['docking_score'])[0][0]))
                     # gene.SetDoubleProp('_Fitness', self.fitness_gene_function(gene, self._conn))
 
     def calculate_population_fitness(self):
