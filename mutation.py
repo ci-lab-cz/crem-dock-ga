@@ -124,8 +124,15 @@ class GeneticAlgorithm(object):
 
         #self.terms = ['docking_score', 'mw', 'logp', 'rtb']
         self.terms = ['docking_score']
-        #self.terms_minimalize = ['docking_score', 'mw', 'logp', 'rtb']
-        #self.terms_maximalize = []
+        if self.plif_list:
+            self.terms.append('plif_sim')
+
+        logging.info(f'Fitness terms: {self.terms}')
+
+        self.dynamic_sigmoid_param_dict = {'midpoint': {}, 'curve_rate': {}}
+
+        self.terms_minimize = ['docking_score', 'mw', 'logp', 'rtb']
+        self.terms_maximize = ['plif_sim']
 
     def restore_chromosomes_fromdb(self):
         cur = self._conn.cursor()
@@ -197,48 +204,6 @@ class GeneticAlgorithm(object):
         cur.close()
         return mols
 
-    # def __get_prepared_isomermutation(self, parent_mol, mol):
-    #     """
-    #     get random isomer for mutation and add it to db
-    #     :param parent_mol:
-    #     :param mol:
-    #     :param uniq: bool. If True return None if molecule exists already in the db
-    #     :return:
-    #     """
-    #     # get 1 prepared isomer
-    #     # data = grow.prep_data_for_insert(parent_mol, mol, n=self.n_mol,
-    #     #                                  iteration=self.n_iteration,
-    #     #                                  rtb=float('inf'), mw=float('inf'),
-    #     #                                  logp=float('inf'), prefix=self.prefix,
-    #     #                                  maxIsomers=1)
-    #     mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa, fcsp3_bm = database.calc_properties(mol)
-    #
-    #     if mol_mw <= self.max_mw + self.max_mw_range or mol_rtb <= self.max_rtb + 2 or mol_logp <= self.max_logp + 2:
-    #         isomers = grow.get_isomers(mol, maxIsomers=1)
-    #         for i, m in enumerate(isomers):
-    #             smi = Chem.MolToSmiles(Chem.RemoveHs(m), isomericSmiles=True)
-    #             m = Chem.AddHs(m)
-    #             m.SetProp('__smi', smi)
-    #             m.SetDoubleProp('__mw', mol_mw)
-    #             # search by smi because mol_id can be different but not smi
-    #             # save canonical protected atom ids because we store mols as SMILES and lost original atom enumeraion
-    #             child_protected_canon_user_id = None
-    #             if parent_mol.HasProp('protected_user_canon_ids'):
-    #                 parent_protected_user_ids = grow.get_atom_idxs_for_canon(parent_mol, list(
-    #                     map(int, parent_mol.GetProp('protected_user_canon_ids').split(','))))
-    #                 child_protected_user_id = grow.get_child_protected_atom_ids(m, parent_protected_user_ids)
-    #                 child_protected_canon_user_id = ','.join(
-    #                     map(str, grow.get_canon_for_atom_idx(m, child_protected_user_id)))
-    #             if child_protected_canon_user_id:
-    #                 m.SetProp('protected_user_canon_ids', str(child_protected_canon_user_id))
-    #
-    #             data = [None, self.n_iteration, smi, None,
-    #                    parent_mol.GetProp('_Name'), None, mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa, fcsp3_bm, None,
-    #                    None, None, None, child_protected_canon_user_id, None, None]
-    #             return m, data
-    #     else:
-    #         return None
-
     def __get_terms_for_mols(self, mols, terms, add_arg=None):
         """
         get fitness terms from db
@@ -255,34 +220,38 @@ class GeneticAlgorithm(object):
         return terms_list
 
     def _get_dynamic_sigmoid_param_dict(self):
-        dynamic_sigmoid_param_dict = {'midpoint':{},'curve_rate':{}}
+        dynamic_sigmoid_param_dict = {'midpoint': {},'curve_rate':{}}
         min_values, max_values = database.get_min_max_terms(self._conn, self.terms)
         res_dict_min = {term: value for term, value in zip(self.terms, min_values)}
         res_dict_max = {term: value for term, value in zip(self.terms, max_values)}
 
         for term in self.terms:
             if term == 'docking_score':
-                midpoint = res_dict_max[term] + 1
+                midpoint = round(res_dict_min[term], 2) + 1
+            elif term == 'plif_sim':
+                midpoint = np.mean([self.plif_cutoff, res_dict_max[term]])
             else:
-                midpoint = np.mean(res_dict_min[term], res_dict_max[term])
+                midpoint = np.mean([res_dict_min[term], res_dict_max[term]])
 
             dynamic_sigmoid_param_dict['midpoint'][term] = midpoint
-            dynamic_sigmoid_param_dict['curve_rate'][term] = get_optimal_curve_rate(x_worst=res_dict_max[term],
-                                                                                    x_best=res_dict_min[term],
-                                                                                    midpoint=midpoint,
-                                                                                    max_activation_value=0.8)
-            return dynamic_sigmoid_param_dict
+            # dynamic_sigmoid_param_dict['curve_rate'][term] = -5
+            # if res_dict_min[term] != res_dict_max[term]:
+            #     dynamic_sigmoid_param_dict['curve_rate'][term] = get_optimal_curve_rate(x_worst = res_dict_max[term],
+            #                                                                         x_best = res_dict_min[term],
+            #                                                                         midpoint=midpoint,
+            #                                                                         max_activation_value=0.9)
+            # else:
+            if term in self.terms_minimize:
+                dynamic_sigmoid_param_dict['curve_rate'][term] = -5
+            if term in self.terms_maximize:
+                dynamic_sigmoid_param_dict['curve_rate'][term] = 5
+
+        return dynamic_sigmoid_param_dict
 
     def _fitness_gene_function_with_molids(self, terms, fitness_function, dynamic_sigmoid_param_dict, cutoff):
         mol_name = terms[0]
         fitness = fitness_function(terms=terms[1], cutoff=cutoff, dynamic_sigmoid_param_dict=dynamic_sigmoid_param_dict)
         return mol_name, fitness
-
-    def __update_gene_fitness(self):
-        def fitness_gene_function_with_name(terms, fitness_function, dynamic_sigmoid_param_dict):
-            mol_name = terms.keys[0]
-            return mol_name, fitness_function(terms = terms[mol_name],
-                                    dynamic_sigmoid_param_dict=dynamic_sigmoid_param_dict)
 
     def _update_gene_fitness(self):
 
@@ -318,9 +287,10 @@ class GeneticAlgorithm(object):
         p = Pool(self.ncpu)
         for mol_id, gene_fitness in p.imap(partial(self._fitness_gene_function_with_molids,
                                            fitness_function = self.fitness_gene_function,
-                                           dynamic_sigmoid_param_dict=dynamic_sigmoid_param_dict), mols_terms):
-            if gene_fitness:
-                database.update_mol_fitness_db(cur=cur, gene_fitness=gene_fitness, mol_id=mol_id)
+                                           dynamic_sigmoid_param_dict = self.dynamic_sigmoid_param_dict,
+                                           cutoff={'plif_sim': self.plif_cutoff}), mols_terms.items()):
+            gene_fitness_list.append((mol_id, gene_fitness))
+            # database.update_mol_fitness_db(cur, gene_fitness, mol_id)
 
         p.close()
         self._conn = sqlite3.connect(self.out_db)
@@ -422,7 +392,6 @@ class GeneticAlgorithm(object):
                 if mutation.GetProp('_Name') not in terms.keys():
                     # update mol_id if mutation was obtained on the previous iter
                     id_term = self.__get_terms_for_mols([mutation], terms=['id'])
-                    #logging.info(f"AAAAAAAAAAAAAAAA,{terms}, {id_term}, {mutation.GetProp('_Name')}, {mutation.GetProp('__smi')}")
                     mutation.SetProp('_Name', id_term[0][0])
                 if terms[mutation.GetProp('_Name')] is None:
                     continue
@@ -549,7 +518,7 @@ class GeneticAlgorithm(object):
         else:
             _protected_user_ids = []
 
-        # TODO do mutation need neutralization?
+        # TODO does mutation need neutralization?
         # remove explicit hydrogen and charges and redefine protected atom ids
         # for i in _protected_user_ids:
         #     mol.GetAtomWithIdx(i).SetIntProp('__tmp', 1)
@@ -778,7 +747,6 @@ class GeneticAlgorithm(object):
             if len(new_population) < self.population_size:
                 prepared_data_to_db_list.extend(data_to_insert_child2)
         # p.close()
-        print('BBBB',prepared_data_to_db_list)
 
         # insert new data to db
         self._conn = sqlite3.connect(self.out_db)
@@ -799,6 +767,7 @@ class GeneticAlgorithm(object):
         cur = self._conn.cursor()
         initial_mol_ids = [i[0] for i in cur.execute(f"SELECT id FROM mols WHERE iteration = 0")]
         self.initial_data = self.__get_mol_from_db(mol_ids=initial_mol_ids)
+
         if len(self.initial_data) > 1:
             random_idxs = list(range(len(self.initial_data)))
             while len(random_idxs) < self.population_size * self.max_gene_len:
@@ -809,7 +778,7 @@ class GeneticAlgorithm(object):
         self.__create_initial_population(**kwargs)
         # if self.fname.lower().endswith('.sdf'):
         #     self.__make_docking()
-            # TODO add function scory only to x-ray coordinates?
+            # TODO add function score only to x-ray coordinates?
             #self.__make_docking(score_only=True)
 
         # in case if single molecule from sdf or smiles were provided - initial molecules were obtained by mutation procedure and should be docked properly
@@ -912,7 +881,6 @@ class GeneticAlgorithm(object):
         else:
             database.insert_starting_structures_to_db(self.fname, self.out_db, self.prefix)
 
-
         self.__make_docking()
 
     def best_chromosome(self):
@@ -968,7 +936,7 @@ def get_optimal_curve_rate(x_worst, x_best, midpoint, max_activation_value = 0.9
     params, covariance = curve_fit(f=func, xdata=x_data, ydata=y_data, maxfev=100000)
     return params[0]
 
-def fitness_gene(terms, dynamic_sigmoid_param_dict):
+def fitness_gene(terms, dynamic_sigmoid_param_dict, cutoff=None):
     '''
     fitness value for each gene
     :param terms:
@@ -1018,7 +986,14 @@ def fitness_gene(terms, dynamic_sigmoid_param_dict):
     # fcsp3_bm_scaled = logistic_func(terms[5], k=100, midpoint=0.25)
 
     values_scaled = []
-    for term_key, value in terms:
+    for term_key, value in terms.items():
+        print(dynamic_sigmoid_param_dict)
+        if cutoff and term_key in cutoff:
+            if dynamic_sigmoid_param_dict['curve_rate'][term_key] > 0 and value < cutoff[term_key]:
+                return 0
+            if dynamic_sigmoid_param_dict['curve_rate'][term_key] < 0 and value > cutoff[term_key]:
+                return 0
+
         values_scaled.append(logistic_func(value,
                                      k=dynamic_sigmoid_param_dict['curve_rate'][term_key],
                                      midpoint=dynamic_sigmoid_param_dict['midpoint'][term_key],
@@ -1119,7 +1094,7 @@ def main():
                         help='maximum allowed TPSA of a compound.')
     parser.add_argument('--protein_h', metavar='protein.pdb', required=False, type=filepath_type,
                         help='PDB file with the same protein as for docking, but it should have all hydrogens explicit.'
-                             'Required for determination of growing points in molecules and PLIF detection.')
+                             'Required for PLIF detection.')
     parser.add_argument('--program', metavar='STRING', default='vina', required=False, choices=['vina', 'gnina'],
                         help='name of a docking program. Choices: vina (default), gnina.')
     parser.add_argument('--config', metavar='FILENAME', required=False,
@@ -1133,8 +1108,11 @@ def main():
                              'gnina.yml\n')
     parser.add_argument('--plif', default=None, required=False, nargs='*', type=arg_types.str_lower_type,
                         help='list of protein-ligand interactions compatible with ProLIF. Dot-separated names of each '
-                             'interaction which should be observed for a ligand to pass to the next iteration. Derive '
-                             'these names from a reference ligand. Example: ASP115.HBDonor or ARG34.A.Hydrophobic.')
+                             'interaction which should be observed for a ligand. Derive '
+                             'these names from a reference ligand. Example: ASP115.HBDonor or ARG34.A.Hydrophobic. '
+                             'Choose interaction type from '
+                             '[Hydrophobic, HBDonor, HBAcceptor, Anionic, Cationic, CationPi, PiCation,'
+                             ' FaceToFace, EdgeToFace, MetalAcceptor]')
     parser.add_argument('--plif_cutoff', metavar='NUMERIC', default=1, required=False, type=arg_types.similarity_value_type,
                         help='cutoff of Tversky similarity, value between 0 and 1.')
     parser.add_argument('--hostfile', metavar='FILENAME', required=False, type=str, default=None,
