@@ -273,6 +273,10 @@ class GeneticAlgorithm(object):
                                                                                     max_activation_value=0.8)
             return dynamic_sigmoid_param_dict
 
+    def _fitness_gene_function_with_molids(self, terms, fitness_function, dynamic_sigmoid_param_dict, cutoff):
+        mol_name = terms[0]
+        fitness = fitness_function(terms=terms[1], cutoff=cutoff, dynamic_sigmoid_param_dict=dynamic_sigmoid_param_dict)
+        return mol_name, fitness
 
     def __update_gene_fitness(self):
         def fitness_gene_function_with_name(terms, fitness_function, dynamic_sigmoid_param_dict):
@@ -280,35 +284,50 @@ class GeneticAlgorithm(object):
             return mol_name, fitness_function(terms = terms[mol_name],
                                     dynamic_sigmoid_param_dict=dynamic_sigmoid_param_dict)
 
-        cur = self._conn
-        iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0] + 1
-        mol_ids = database.get_docked_mol_ids(self._conn, iteration)
+    def _update_gene_fitness(self):
+
+        cur = self._conn.cursor()
+        # update fitness only for new docked mols
+        iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
+        mol_ids = database.get_docked_mol_ids(self._conn, iteration+1)
         mols = self.__get_mol_from_db(mol_ids)
         # mols_terms = list(cur.execute(f"SELECT {', '.join(self.terms)} FROM mols WHERE id = '{gene.GetProp('_Name')}'"))[0]
-        mols_terms_tuples = self.__get_terms_for_mols(mols, terms=['id']+self.terms)
-        mols_terms = {i[0]:{k:j for k,j in zip(self.terms, i[1:])} for i in mols_terms_tuples}
+        mols_terms = {i[0]: {k:j for k, j in zip(self.terms, i[1:])} for i in self.__get_terms_for_mols(mols, terms=['id'] + self.terms)}
 
-        dynamic_sigmoid_param_dict = self._get_dynamic_sigmoid_param_dict()
+        # update max-min values of terms after mutation and docking
+        dynamic_sigmoid_param_dict_tmp = self._get_dynamic_sigmoid_param_dict()
+        # check if dynamic_dict changed if so update db
+        db_mols_terms = {}
+        update_all_fitnesses = False
+        if self.dynamic_sigmoid_param_dict != dynamic_sigmoid_param_dict_tmp:
+            logging.info(f'Update dynamic fitness function: from {self.dynamic_sigmoid_param_dict} to {dynamic_sigmoid_param_dict_tmp}')
+            all_mol_ids = [i[0] for i in cur.execute("SELECT id FROM mols")]
+            print(all_mol_ids)
+            db_mols = self.__get_mol_from_db(mol_ids)
+            db_mols_terms = {i[0]: {k: j for k, j in zip(self.terms, i[1:])} for i in self.__get_terms_for_mols(db_mols, terms=['id'] + self.terms)}
+
+            self.dynamic_sigmoid_param_dict = dynamic_sigmoid_param_dict_tmp
+            update_all_fitnesses = True
+
+        mols_terms.update(db_mols_terms)
+
+        self._conn.close()
+        self._conn = None
+        gene_fitness_list = []
+
         p = Pool(self.ncpu)
-        for mol_id, gene_fitness in p.imap(partial(fitness_gene_function_with_name,
+        for mol_id, gene_fitness in p.imap(partial(self._fitness_gene_function_with_molids,
                                            fitness_function = self.fitness_gene_function,
                                            dynamic_sigmoid_param_dict=dynamic_sigmoid_param_dict), mols_terms):
             if gene_fitness:
                 database.update_mol_fitness_db(cur=cur, gene_fitness=gene_fitness, mol_id=mol_id)
 
         p.close()
-        # for m in mols:
-        #     mol_id = m.GetProp('_Name')
-        #     gene_fitness = round(self.fitness_gene_function(
-        #                                     terms =
-        #                                     dynamic_sigmoid_param_dict=self.dynamic_sigmoid_param_dict), 3)
-        #     cur.execute(f"""UPDATE mols
-        #                        SET
-        #                            mol_fitness = ?
-        #                        WHERE
-        #                            id = ?
-        #                     """, (gene_fitness, mol_id))
-        # self._conn.commit()
+        self._conn = sqlite3.connect(self.out_db)
+        database.update_mol_fitness_db(conn=self._conn, fitness_list=gene_fitness_list)
+
+        return update_all_fitnesses
+
 
     def __make_docking(self):
         """
