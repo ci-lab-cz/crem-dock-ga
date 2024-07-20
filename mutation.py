@@ -36,7 +36,7 @@ class GeneticAlgorithm(object):
     def __init__(self, source_fname, out_dbname, crem_dbname, fitness_function, fitness_gene_function,
                  config, mol_dock_func, priority_func,
                  max_mw=450, max_rmsd=2, max_rtb=4, max_logp=6, max_tpsa=120,
-                 dask_client=None, population_size=50, iterations=10, crossover_probability=0.8,
+                 dask_client=None, population_size=50, generations=10, crossover_probability=0.8,
                  mutation_probability=0.05, elitism=True, maximise_fitness=True, max_chromosome_size=5,
                  protonation=True, plif_list=None, protein_h=None, plif_cutoff=1, prefix=None,
                  ncpu=1, verbose=False, seed=None):
@@ -64,7 +64,7 @@ class GeneticAlgorithm(object):
         self._conn = sqlite3.connect(out_dbname)
 
         self.population_size = population_size
-        self.generations = iterations
+        self.generations = generations
         self.crossover_probability = crossover_probability
         self.mutation_probability = mutation_probability
         self.elitism = elitism
@@ -1069,7 +1069,7 @@ def main():
                         help='choose a protonation program supported by EasyDock.')
     parser.add_argument('--population_size', type=int, default=20, required=False,
                         help='Mutation: size of population. The value cannot be less than 3.')
-    parser.add_argument('--n_iterations', type=int, default=5, required=False,
+    parser.add_argument('--n_iteration', type=int, default=5, required=False,
                         help='Mutation:  number of generations to evolve.'
                              'If you want to continue from the previous last iteration (out db argument should be the '
                              'same as previous run) set the total number of generations you want to perform')
@@ -1149,6 +1149,7 @@ def main():
         if iteration is None:
             raise IOError("The last iteration could not be retrieved from the database. Please check it.")
         make_docking = True
+        print(f'Start iteratuion from: {iteration}')
 
     else:
         database.create_db(args.output, args, args_to_save=['protein_h'])
@@ -1187,7 +1188,7 @@ def main():
 
     try:
         g = GeneticAlgorithm(source_fname=args.input_frags, out_dbname=args.output,
-                                      iterations=args.n_iterations,
+                                      generations=args.n_iteration,
                                       mol_dock_func=mol_dock, priority_func=pred_dock_time,
                                       config=args.config, population_size=args.population_size,
                                       elitism=args.elitism,
@@ -1208,12 +1209,13 @@ def main():
                                       fitness_gene_function=fitness_gene,
                                       fitness_function=fitness_func)
 
-        attr = dict(vars(g))
-        logging.info(f'Setting {attr}\n')
+
         if iteration is not None:
             # make func set attr?
             g.n_iteration = iteration - 1
             g.restore_chromosomes_fromdb()
+        attr = dict(vars(g))
+        logging.info(f'Setting {attr}\n')
 
         g.run(radius=args.radius, min_freq=args.min_freq, min_size=0)
 
