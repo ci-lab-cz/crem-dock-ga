@@ -69,7 +69,7 @@ class GeneticAlgorithm(object):
         self.mutation_probability = mutation_probability
         self.elitism = elitism
         self.maximise_fitness = maximise_fitness
-        self.verbose = verbose
+
         self.max_gene_len = max_chromosome_size
         # seed random number generator
         self.random = rand.Random(seed)
@@ -133,6 +133,8 @@ class GeneticAlgorithm(object):
 
         self.terms_minimize = ['docking_score', 'mw', 'logp', 'rtb']
         self.terms_maximize = ['plif_sim']
+
+        self.verbose = verbose
 
     def restore_chromosomes_fromdb(self):
         cur = self._conn.cursor()
@@ -391,12 +393,15 @@ class GeneticAlgorithm(object):
                 if diff > 0 or self.random.random() < np.exp(10*diff):
                     if self.verbose:
                         logging.debug(f'Accepted mutation activation value:\n. '
-                                      f'from {terms[mutation.GetProp("_Name")]} to {terms[mutated_member.GetProp("_Name")]}')
+                                      f'diff={diff}. from {terms[mutated_member.GetProp("_Name")]} to {terms[mutation.GetProp("_Name")]}')
                     mutation.SetDoubleProp('_Fitness', float(self.__get_terms_for_mols(mols=[mutation],
                                                                                  terms=['mol_fitness'])[0][0]))
                     mutation.SetDoubleProp('_DockingScore', float(self.__get_terms_for_mols(mols=[mutation],
                                                                                  terms=['docking_score'])[0][0]))
                     self.current_population[n].genes[mutation_position] = mutation
+                else:
+                    logging.debug(f'Have not accepted mutation activation value:\n. '
+                                  f'diff={diff}. from {terms[mutated_member.GetProp("_Name")]} to {terms[mutation.GetProp("_Name")]}')
 
     def __update_last_iteration_db(self):
         cur = self._conn.cursor()
@@ -995,7 +1000,7 @@ def fitness_gene(terms, dynamic_sigmoid_param_dict, cutoff=None):
 
 
     fitness = round(pow(math.prod(values_scaled), 1/len(values_scaled)), 3)
-    logging.debug('Gene fitness:{fitness}')
+    logging.debug(f'Gene fitness:{fitness}')
 
     return fitness
 
