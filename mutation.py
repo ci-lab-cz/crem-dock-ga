@@ -171,14 +171,6 @@ class GeneticAlgorithm(object):
         self.calculate_population_fitness()
         self.rank_population()
 
-    @staticmethod
-    def __sigmoid(x, midpoint=0):
-        """
-        sigmoid activation function
-        :param x:
-        :return: sigmoid(x)
-        """
-        return 1 / (1 + math.exp(-1*(x-midpoint)))
 
     def __get_mol_from_db(self, mol_ids):
         cur = self._conn.cursor()
@@ -378,9 +370,9 @@ class GeneticAlgorithm(object):
         # final - treshold
 
 
-    def __accept_mutation(self, ev_term='docking_score'):
+    def __accept_mutation(self, ev_term='mol_fitness'):
         """
-        rather accept good mutations than bad using sigmoid activation function
+        rather accept good mutations than bad using acceptance criterion
         :param ev_term:
         :return:
         """
@@ -389,20 +381,18 @@ class GeneticAlgorithm(object):
             for mutation_position, mutation in chromosome.mutation:
                 mutated_member = chromosome.genes[mutation_position]
                 terms = dict(self.__get_terms_for_mols([mutated_member, mutation], terms=['id', ev_term]))
+                # update mol_id if mutation was obtained on the previous iteration
                 if mutation.GetProp('_Name') not in terms.keys():
-                    # update mol_id if mutation was obtained on the previous iter
                     id_term = self.__get_terms_for_mols([mutation], terms=['id'])
                     mutation.SetProp('_Name', id_term[0][0])
                 if terms[mutation.GetProp('_Name')] is None:
                     continue
-                activate_value = round(self.__sigmoid((terms[mutated_member.GetProp('_Name')] - terms[mutation.GetProp('_Name')])), 2)
-                # if can accept
-                # TODO if mutation too good - better accept it? random until 0.8, or more iteration higher threshold
-                # if better accept always > 0.5 (sigmoid scaling)
-                if activate_value > 0.5 or self.random.random() < activate_value:
+
+                diff = terms[mutation.GetProp('_Name')] - terms[mutated_member.GetProp('_Name')]
+                if diff > 0 or self.random.random() < np.exp(10*diff):
                     if self.verbose:
-                        sys.stdout.write(f'Accepted mutation activation value: {activate_value}\n')
-                    # calculate gene Fitness
+                        logging.debug(f'Accepted mutation activation value:\n. '
+                                      f'from {terms[mutation.GetProp("_Name")]} to {terms[mutated_member.GetProp("_Name")]}')
                     mutation.SetDoubleProp('_Fitness', float(self.__get_terms_for_mols(mols=[mutation],
                                                                                  terms=['mol_fitness'])[0][0]))
                     mutation.SetDoubleProp('_DockingScore', float(self.__get_terms_for_mols(mols=[mutation],
