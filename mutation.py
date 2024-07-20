@@ -987,24 +987,26 @@ def fitness_gene(terms, dynamic_sigmoid_param_dict, cutoff=None):
 
     values_scaled = []
     for term_key, value in terms.items():
-        print(dynamic_sigmoid_param_dict)
         if cutoff and term_key in cutoff:
             if dynamic_sigmoid_param_dict['curve_rate'][term_key] > 0 and value < cutoff[term_key]:
                 return 0
             if dynamic_sigmoid_param_dict['curve_rate'][term_key] < 0 and value > cutoff[term_key]:
                 return 0
 
-        values_scaled.append(logistic_func(value,
+        value_scaled = logistic_func(value,
                                      k=dynamic_sigmoid_param_dict['curve_rate'][term_key],
                                      midpoint=dynamic_sigmoid_param_dict['midpoint'][term_key],
-                                     not_return_zero=True))
+                                     not_return_zero=True)
+        values_scaled.append(value_scaled)
+        if term_key == 'docking_score' and len(terms) > 1:
+            values_scaled.append(value_scaled)
     # DS **2
     # dynamic activation based on
     # k =-5 DS
 
 
     fitness = round(pow(math.prod(values_scaled), 1/len(values_scaled)), 3)
-    print(f'Gene fitness:{fitness}')
+    logging.debug('Gene fitness:{fitness}')
 
     return fitness
 
