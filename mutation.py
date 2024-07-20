@@ -757,7 +757,7 @@ class GeneticAlgorithm(object):
         self.__make_docking()
         logging.debug(f'docking step iteration:{self.n_iteration}')
         self.current_population = new_population
-        self.__accept_mutation()
+        self.__accept_mutation('mol_fitness')
         self.__update_last_iteration_db()
 
     def __create_first_generation(self, **kwargs):
