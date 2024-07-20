@@ -263,8 +263,7 @@ class GeneticAlgorithm(object):
         if self.dynamic_sigmoid_param_dict != dynamic_sigmoid_param_dict_tmp:
             logging.info(f'Update dynamic fitness function: from {self.dynamic_sigmoid_param_dict} to {dynamic_sigmoid_param_dict_tmp}')
             all_mol_ids = [i[0] for i in cur.execute("SELECT id FROM mols")]
-            print(all_mol_ids)
-            db_mols = self.__get_mol_from_db(mol_ids)
+            db_mols = self.__get_mol_from_db(all_mol_ids)
             db_mols_terms = {i[0]: {k: j for k, j in zip(self.terms, i[1:])} for i in self.__get_terms_for_mols(db_mols, terms=['id'] + self.terms)}
 
             self.dynamic_sigmoid_param_dict = dynamic_sigmoid_param_dict_tmp
