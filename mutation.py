@@ -488,6 +488,8 @@ class GeneticAlgorithm(object):
                     self.smi_uniq_pool.add(mutated_smi)
                     mutated_mol.SetProp('_Name', mutated_mol_id)
                     mutated_mol.SetProp('__smi', mutated_smi)
+                    if data_to_insert_mol[9]:
+                        mutated_mol.SetProp('protected_user_canon_ids', data_to_insert_mol[9])
                     mutated_mol.SetDoubleProp('__mw', mutated_mw)
                     yield mutated_mol, data_to_insert_mol
 
