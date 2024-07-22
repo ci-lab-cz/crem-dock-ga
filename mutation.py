@@ -278,7 +278,7 @@ class GeneticAlgorithm(object):
         gene_fitness_list = []
 
         p = Pool(self.ncpu)
-        for mol_id, gene_fitness in p.imap(partial(self._fitness_gene_function_with_molids,
+        for mol_id, gene_fitness in p.map(partial(self._fitness_gene_function_with_molids,
                                            fitness_function = self.fitness_gene_function,
                                            dynamic_sigmoid_param_dict = self.dynamic_sigmoid_param_dict,
                                            cutoff={'plif_sim': self.plif_cutoff}), mols_terms.items()):
@@ -659,16 +659,25 @@ class GeneticAlgorithm(object):
         return child_1, child_2, data_to_insert_child1, data_to_insert_child2
 
     def __mutate_child(self, child, **kwargs):
-        data_to_insert_list = []
-        for idx in range(len(child.genes)):
-            if round(rand.random(), 3) < self.mutation_probability:
-                mol_to_mutate = child.genes[idx]
-                mutated_mol, data_to_insert_mol = next(self._get_mutated_mol(mol_to_mutate, **kwargs), None)
-                if mutated_mol:
-                    child.mutation.append((idx, mutated_mol))
-                    data_to_insert_list.append(data_to_insert_mol)
+        prepared_data_to_db_list = []
+        idxs = list(range(len(self.child.genes)))
+        idxs_to_mutate = [i for i in idxs if round(rand.random(), 3) < self.mutation_probability]
+        p = Pool(self.ncpu)
+        for n, (mutated_mol, data_to_insert_mol) in enumerate(p.map(self._mp_mutate_mol, list(np.array(self.child.genes)[idxs_to_mutate]))):
+            if mutated_mol is not None:
+                child.mutation.append((idxs_to_mutate[n], mutated_mol))
+                prepared_data_to_db_list.append(data_to_insert_mol)
+        p.close()
 
-        return child, data_to_insert_list
+        # for idx in range(len(child.genes)):
+        #     if round(rand.random(), 3) < self.mutation_probability:
+        #         mol_to_mutate = child.genes[idx]
+        #         mutated_mol, data_to_insert_mol = next(self._get_mutated_mol(mol_to_mutate, **kwargs), (None, None))
+        #         if mutated_mol:
+        #             child.mutation.append((idx, mutated_mol))
+        #             data_to_insert_list.append(data_to_insert_mol)
+
+        return child, prepared_data_to_db_list
 
 
     def __create_new_population(self, **kwargs):
@@ -707,7 +716,7 @@ class GeneticAlgorithm(object):
         self.__accept_mutation('mol_fitness')
         self.__update_last_iteration_db()
 
-    def __mutate_initial_mol(self, mol_to_mutate, **kwargs):
+    def _mp_mutate_mol(self, mol_to_mutate, **kwargs):
         mutated_mol, data_to_insert_mol = next(self._get_mutated_mol(mol_to_mutate, **kwargs), (None, None))
         return mutated_mol, data_to_insert_mol
 
@@ -741,7 +750,7 @@ class GeneticAlgorithm(object):
                     break
                 p = Pool(self.ncpu)
                 idxs_to_mutate = [self.random.randint(0, len(self.initial_data)) for _ in range(n_required_mols - len(self.initial_data))]
-                for mutated_mol, data_to_insert_mol in p.imap(self.__mutate_initial_mol, list(np.array(self.initial_data)[idxs_to_mutate])):
+                for mutated_mol, data_to_insert_mol in p.map(self._mp_mutate_mol, list(np.array(self.initial_data)[idxs_to_mutate])):
                     if mutated_mol is not None:
                         self.initial_data.append(mutated_mol)
                         prepared_data_to_db_list.append(data_to_insert_mol)
