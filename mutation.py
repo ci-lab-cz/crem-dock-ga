@@ -751,7 +751,7 @@ class GeneticAlgorithm(object):
                 if n > n_required_mols * max_attempt:
                     break
                 p = Pool(self.ncpu)
-                idxs_to_mutate = [self.random.randint(0, len(self.initial_data)) for _ in range(n_required_mols - len(self.initial_data))]
+                idxs_to_mutate = [self.random.randint(0, len(self.initial_data)-1) for _ in range(n_required_mols - len(self.initial_data))]
                 for mutated_mol, data_to_insert_mol in p.map(self._mp_mutate_mol, list(np.array(self.initial_data)[idxs_to_mutate])):
                     if mutated_mol is not None:
                         self.initial_data.append(mutated_mol)
