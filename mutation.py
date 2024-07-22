@@ -589,67 +589,20 @@ class GeneticAlgorithm(object):
             key=attrgetter('fitness'), reverse=self.maximise_fitness)
         return members[0]
 
-    def __create_chromosome(self, id_chromosome, max_attempt=10, **kwargs):
+    def __create_chromosome(self, id_chromosome):
         """Create a candidate solution representation.
         :returns: candidate solution representation as a list
         """
-        # TODO check duplicates from mutation
-        # TODO make multiprocessing
-        chromosome_data, prepared_data_to_db_list = [], []
-        if len(self.initial_data) == 1:
-            logging.info('Initial population: Use mutation procedure to create input data')
-            initial_mol = self.initial_data[0]
-            mutation_generator = self._get_mutated_mol(initial_mol,
-                                                       batch_size=self.max_gene_len*max_attempt, **kwargs)
-            n = 0
-            while len(chromosome_data) < self.max_gene_len:
-                if n > self.max_gene_len * max_attempt:
-                    break
-                mutated_mol, data_to_insert_mol = next(mutation_generator, (-1, -1))
-                if mutated_mol and mutated_mol != -1:
-                    chromosome_data.append(mutated_mol)
-                    prepared_data_to_db_list.append(data_to_insert_mol)
-                if mutated_mol == -1:
-                    mutation_generator = self._get_mutated_mol(initial_mol,
-                                                               batch_size = self.max_gene_len * max_attempt,
-                                                               **kwargs)
-                else:
-                    n += 1
-
-            # if initial_mol.HasProp('protected_user_canon_ids'):
-            #     protected_ids = grow.get_atom_idxs_for_canon(mol=initial_mol, canon_idxs=list(
-            #         map(int, initial_mol.GetProp('protected_user_canon_ids').split(','))))
-            # else:
-            #     protected_ids = []
-            # n = 0
-            # while len(chromosome_data) < self.max_gene_len:
-            #     if n > self.max_gene_len * max_attempt:
-            #         break
-            #     res_mut = list(mutate_mol(initial_mol, protected_ids=protected_ids,
-            #                               max_replacements=1, return_mol=True,
-            #                               db_name=self.db_fragment, replace_cycles=True, **kwargs))
-            #     res = self.__get_prepared_isomermutation(parent_mol=initial_mol, mol=res_mut[0][1])
-            #     if res:
-            #         isomer_mol, prepared_data = res
-            #         chromosome_data.append(isomer_mol)
-            #         prepared_data_to_db_list.append(prepared_data)
-            #     n += 1
-            cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'protected_user_canon_ids']
-            eadb.insert_db(self.out_db, data=prepared_data_to_db_list, cols=cols)
-            logging.debug(f'iteration {self.n_iteration}, new mols: {len(prepared_data_to_db_list)} were inserted in DB')
-        else:
-            logging.info('Initial population: Use input data\n')
-            chromosome_data = self.initial_data[id_chromosome * self.max_gene_len:id_chromosome * self.max_gene_len + self.max_gene_len]
-
+        chromosome_data = self.initial_data[id_chromosome * self.max_gene_len:id_chromosome * self.max_gene_len + self.max_gene_len]
         return chromosome_data
 
-    def __create_initial_population(self, **kwargs):
+    def __create_initial_population(self):
         """Create members of the first population randomly.
         """
         initial_population = []
 
         for n in range(self.population_size):
-            genes = self.__create_chromosome(id_chromosome=n, **kwargs)
+            genes = self.__create_chromosome(id_chromosome=n)
             chromosome = Chromosome(genes)
             initial_population.append(chromosome)
         self.current_population = initial_population
@@ -754,7 +707,7 @@ class GeneticAlgorithm(object):
         self.__accept_mutation('mol_fitness')
         self.__update_last_iteration_db()
 
-    def __create_first_generation(self, **kwargs):
+    def __create_first_generation(self, max_attempt=10, **kwargs):
         """Create the first population, calculate the population's fitness and
         rank the population by fitness according to the order specified.
         """
@@ -762,14 +715,40 @@ class GeneticAlgorithm(object):
         initial_mol_ids = [i[0] for i in cur.execute(f"SELECT id FROM mols WHERE iteration = 0")]
         self.initial_data = self.__get_mol_from_db(mol_ids=initial_mol_ids)
 
-        if len(self.initial_data) > 1:
-            random_idxs = list(range(len(self.initial_data)))
-            while len(random_idxs) < self.population_size * self.max_gene_len:
-                random_idxs.append(self.random.randrange(len(self.initial_data)))
-            self.random.shuffle(random_idxs)
-            self.initial_data = list(np.array(self.initial_data)[random_idxs])
+        random_idxs = list(range(len(self.initial_data)))
+        self.random.shuffle(random_idxs)
+        self.initial_data = list(np.array(self.initial_data)[random_idxs])
 
-        self.__create_initial_population(**kwargs)
+        n_initial_mols = self.population_size * self.max_gene_len
+        n_db_mols = len(self.initial_data)
+
+        if n_db_mols == n_initial_mols:
+            logging.info('Initial population: Use mutation procedure to create input data')
+
+        if n_db_mols < n_initial_mols:
+            prepared_data_to_db_list = []
+            logging.info('Initial population: Use mutation procedure to create input data')
+            n = 0
+            while len(self.initial_data) < n_initial_mols:
+                initial_mol = self.initial_data[self.random.randint(0, n_db_mols)]
+                mutation_generator = self._get_mutated_mol(initial_mol,
+                                                           batch_size=max_attempt, **kwargs)
+                # stop if cannot mutate
+                if n > n_initial_mols*max_attempt:
+                    break
+                mutated_mol, data_to_insert_mol = next(mutation_generator, (-1, -1))
+                if mutated_mol and mutated_mol != -1:
+                    self.initial_data.append(mutated_mol)
+                    prepared_data_to_db_list.append(data_to_insert_mol)
+                if mutated_mol == -1:
+                    n += 1
+                    continue
+
+            cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'protected_user_canon_ids']
+            eadb.insert_db(self.out_db, data=prepared_data_to_db_list, cols=cols)
+            logging.debug(f'iteration {self.n_iteration}, new mols: {len(prepared_data_to_db_list)} were inserted in DB')
+
+        self.__create_initial_population()
         # if self.fname.lower().endswith('.sdf'):
         #     self.__make_docking()
             # TODO add function score only to x-ray coordinates?
@@ -823,10 +802,10 @@ class GeneticAlgorithm(object):
             logging.info(f'Iteration {self.n_iteration} has been completed')
 
     def __get_random_set(self, input_list):
-        n_chosen_mols = self.population_size * self.max_gene_len
+        n_to_choose_mols = self.population_size * self.max_gene_len
         n_input_mols = len(input_list)
-        if n_input_mols > n_chosen_mols:
-            return list(self.random.sample(input_list, n_chosen_mols))
+        if n_input_mols > n_to_choose_mols:
+            return list(self.random.sample(input_list, n_to_choose_mols))
         else:
             return input_list
 
