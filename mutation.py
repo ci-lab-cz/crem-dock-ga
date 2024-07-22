@@ -707,6 +707,10 @@ class GeneticAlgorithm(object):
         self.__accept_mutation('mol_fitness')
         self.__update_last_iteration_db()
 
+    def __mutate_initial_mol(self, mol_to_mutate, **kwargs):
+        mutated_mol, data_to_insert_mol = next(self._get_mutated_mol(mol_to_mutate, **kwargs), (None, None))
+        return mutated_mol, data_to_insert_mol
+
     def __create_first_generation(self, max_attempt=10, **kwargs):
         """Create the first population, calculate the population's fitness and
         rank the population by fitness according to the order specified.
@@ -719,31 +723,33 @@ class GeneticAlgorithm(object):
         self.random.shuffle(random_idxs)
         self.initial_data = list(np.array(self.initial_data)[random_idxs])
 
-        n_initial_mols = self.population_size * self.max_gene_len
-        n_db_mols = len(self.initial_data)
+        n_required_mols = self.population_size * self.max_gene_len
 
-        if n_db_mols == n_initial_mols:
+        if len(self.initial_data) == n_required_mols:
             logging.info('Initial population: Use mutation procedure to create input data')
 
-        if n_db_mols < n_initial_mols:
+        if len(self.initial_data) < n_required_mols:
             prepared_data_to_db_list = []
             logging.info('Initial population: Use mutation procedure to create input data')
-            n = 0
-            while len(self.initial_data) < n_initial_mols:
-                initial_mol = self.initial_data[self.random.randint(0, n_db_mols)]
-                mutation_generator = self._get_mutated_mol(initial_mol,
-                                                           batch_size=max_attempt, **kwargs)
-                # stop if cannot mutate
-                if n > n_initial_mols*max_attempt:
-                    break
-                mutated_mol, data_to_insert_mol = next(mutation_generator, (-1, -1))
-                if mutated_mol and mutated_mol != -1:
-                    self.initial_data.append(mutated_mol)
-                    prepared_data_to_db_list.append(data_to_insert_mol)
-                if mutated_mol == -1:
-                    n += 1
-                    continue
 
+            # add kwargs support
+            self._conn.close()
+            self._conn = None
+            n = 0
+            while len(self.initial_data) < n_required_mols:
+                if n > n_required_mols * max_attempt:
+                    break
+                p = Pool(self.ncpu)
+                idxs_to_mutate = [self.random.randint(0, len(self.initial_data)) for _ in range(n_required_mols - len(self.initial_data))]
+                for mutated_mol, data_to_insert_mol in p.imap(self.__mutate_initial_mol, list(np.array(self.initial_data)[idxs_to_mutate])):
+                    if mutated_mol is not None:
+                        self.initial_data.append(mutated_mol)
+                        prepared_data_to_db_list.append(data_to_insert_mol)
+                    else:
+                        n += 1
+                p.close()
+
+            self._conn = sqlite3.connect(self.out_db)
             cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'protected_user_canon_ids']
             eadb.insert_db(self.out_db, data=prepared_data_to_db_list, cols=cols)
             logging.debug(f'iteration {self.n_iteration}, new mols: {len(prepared_data_to_db_list)} were inserted in DB')
