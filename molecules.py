@@ -6,7 +6,7 @@ from collections import defaultdict
 import numpy as np
 from rdkit import Chem
 from rdkit.Chem.EnumerateStereoisomers import StereoEnumerationOptions, EnumerateStereoisomers
-
+from rdkit.Chem import rdFMCS
 
 def get_isomers(mol, maxIsomers=32):
     opts = StereoEnumerationOptions(tryEmbedding=True, maxIsomers=maxIsomers)
@@ -85,10 +85,29 @@ def get_rmsd(child_mol, parent_mol):
     parent_mol = neutralize_atoms(Chem.RemoveHs(parent_mol))
     match_ids = child_mol.GetSubstructMatches(parent_mol, uniquify=False, useChirality=True)
     best_rms = float('inf')
-    for ids in match_ids:
-        diff = np.array(child_mol.GetConformer().GetPositions()[ids, ]) - np.array(
-            parent_mol.GetConformer().GetPositions())
-        rms = np.sqrt((diff ** 2).sum() / len(diff))
-        if rms < best_rms:
-            best_rms = rms
+
+    if not match_ids:
+        mcs = rdFMCS.FindMCS([child_mol, parent_mol], threshold=1.0,
+                             ringMatchesRingOnly=False, completeRingsOnly=False,
+                             matchChiralTag=True)
+        if not mcs:
+            return float('inf')
+        patt = Chem.MolFromSmarts(mcs.smartsString)
+        refMatch, molMatch = parent_mol.GetSubstructMatches(patt, uniquify=False), \
+            child_mol.GetSubstructMatches(patt, uniquify=False)
+        print('MCS', refMatch, molMatch)
+        for ids_ref in refMatch:
+            for ids_mol in molMatch:
+                diff = np.array(child_mol.GetConformer().GetPositions()[ids_mol,]) - np.array(
+                    parent_mol.GetConformer().GetPositions()[ids_ref,])
+                rms = np.sqrt((diff ** 2).sum() / len(diff))
+                if rms < best_rms:
+                    best_rms = rms
+    else:
+        for ids in match_ids:
+            diff = np.array(child_mol.GetConformer().GetPositions()[ids, ]) - np.array(
+                parent_mol.GetConformer().GetPositions())
+            rms = np.sqrt((diff ** 2).sum() / len(diff))
+            if rms < best_rms:
+                best_rms = rms
     return round(best_rms, 3)
