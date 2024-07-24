@@ -83,7 +83,6 @@ class GeneticAlgorithm(object):
         self.mol_dock_func = mol_dock_func
         self.priority_func = priority_func
 
-        #TODO rmsd usage
         self.max_rmsd = max_rmsd
         self.max_mw = max_mw
         self.max_rtb = max_rtb
@@ -126,6 +125,8 @@ class GeneticAlgorithm(object):
         self.terms = ['docking_score']
         if self.plif_list:
             self.terms.append('plif_sim')
+        if self.max_rmsd:
+            self.terms.append('rmsd')
 
         logging.info(f'Fitness terms: {self.terms}')
 
@@ -224,6 +225,8 @@ class GeneticAlgorithm(object):
                 midpoint = round(res_dict_min[term], 2) + 1
             elif term == 'plif_sim':
                 midpoint = np.mean([self.plif_cutoff, res_dict_max[term]])
+            elif term == 'rmsd':
+                midpoint = self.max_rmsd + 0.1
             else:
                 midpoint = np.mean([res_dict_min[term], res_dict_max[term]])
 
@@ -239,6 +242,8 @@ class GeneticAlgorithm(object):
                 dynamic_sigmoid_param_dict['curve_rate'][term] = -5
             if term in self.terms_maximize:
                 dynamic_sigmoid_param_dict['curve_rate'][term] = 5
+            if term == 'rmsd':
+                dynamic_sigmoid_param_dict['curve_rate'][term] = -10000
 
         return dynamic_sigmoid_param_dict
 
@@ -248,7 +253,6 @@ class GeneticAlgorithm(object):
         return mol_name, fitness
 
     def _update_gene_fitness(self):
-
         cur = self._conn.cursor()
         # update fitness only for new docked mols
         iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
@@ -281,7 +285,7 @@ class GeneticAlgorithm(object):
         for mol_id, gene_fitness in p.map(partial(self._fitness_gene_function_with_molids,
                                            fitness_function = self.fitness_gene_function,
                                            dynamic_sigmoid_param_dict = self.dynamic_sigmoid_param_dict,
-                                           cutoff={'plif_sim': self.plif_cutoff}), mols_terms.items()):
+                                           cutoff={'plif_sim': self.plif_cutoff, 'rmsd': self.max_rmsd}), mols_terms.items()):
             gene_fitness_list.append((mol_id, gene_fitness))
             # database.update_mol_fitness_db(cur, gene_fitness, mol_id)
 
@@ -504,7 +508,6 @@ class GeneticAlgorithm(object):
                                         canon_idxs=list(map(int, mol_to_mutate.GetProp('protected_user_canon_ids').split(',')))))
         else:
             _protected_user_ids = []
-
         # TODO does mutation need neutralization?
         max_size = self.__get_dynamic_max_size_for_mutation(docking_score=mol_to_mutate.GetDoubleProp('_DockingScore'))
         max_inc = self.__get_optim_max_inc(mol_to_mutate)
@@ -623,7 +626,6 @@ class GeneticAlgorithm(object):
                 break
             for k, (mutated_mols_list, data_to_insert_mols_list) in enumerate(p.map(self._mp_mutate_mol, list(np.array(child.genes)[idxs_to_mutate]))):
                 for mutated_mol, data_to_insert_mol in zip(mutated_mols_list, data_to_insert_mols_list):
-                    logging.debug(f'child mut: {data_to_insert_mol}')
                     if mutated_mol is not None:
                         mutated_smi = data_to_insert_mol[2]
                         if mutated_smi not in self.smi_uniq_pool:
@@ -874,7 +876,19 @@ class GeneticAlgorithm(object):
         else:
             database.insert_starting_structures_to_db(self.fname, self.out_db, self.prefix)
 
+        # set rmsd as 0 for fitness function
+        cur = self._conn.cursor()
+        cur.execute(f"""UPDATE mols
+                                 SET 
+                                     rmsd = 0
+                                 WHERE
+                                     iteration = 0
+                              """)
+        cur.close()
+        self._conn.commit()
+
         self.__make_docking()
+
 
     def best_chromosome(self):
         """Return the chromosome with the best fitness in the current
@@ -1077,8 +1091,8 @@ def main():
     parser.add_argument('--minimize_fitness', action='store_true', default=False,
                         help='To minimize fitness. Default: to maximise')
 
-    parser.add_argument('--rmsd', type=float, default=2, required=False,
-                        help='maximum allowed RMSD value relative to a parent compound to pass on the next iteration.')
+    parser.add_argument('--rmsd', type=float, default=None, required=False,
+                        help='maximum allowed RMSD value relative to a compound to pass on the next iteration. By default, no filtration')
     parser.add_argument('--mw', default=450, type=float,
                         help='maximum ligand molecular weight to pass on the next iteration.')
     parser.add_argument('--rtb', type=int, default=5, required=False,
