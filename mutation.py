@@ -661,13 +661,28 @@ class GeneticAlgorithm(object):
 
     def __mutate_child(self, child, **kwargs):
         prepared_data_to_db_list = []
-        idxs = list(range(len(self.child.genes)))
+        idxs = list(range(len(child.genes)))
         idxs_to_mutate = [i for i in idxs if round(rand.random(), 3) < self.mutation_probability]
         p = Pool(self.ncpu)
-        for n, (mutated_mol, data_to_insert_mol) in enumerate(p.map(self._mp_mutate_mol, list(np.array(self.child.genes)[idxs_to_mutate]))):
-            if mutated_mol is not None:
-                child.mutation.append((idxs_to_mutate[n], mutated_mol))
-                prepared_data_to_db_list.append(data_to_insert_mol)
+        not_uniq_mutations = idxs_to_mutate
+        n = 0
+        while not_uniq_mutations:
+            if n > 10:
+                break
+            for k, (mutated_mol, data_to_insert_mol) in enumerate(p.map(self._mp_mutate_mol, list(np.array(child.genes)[idxs_to_mutate]))):
+                if mutated_mol is not None:
+                    mutated_smi = data_to_insert_mol[2]
+                    if mutated_smi not in self.smi_uniq_pool:
+                        self.smi_uniq_pool.add(mutated_smi)
+                        self.n_mol += 1
+                        mol_id = str(self.n_iteration).zfill(3) + '-' + str(self.n_mol).zfill(6) + '-' + '00'  # stereoid
+                        data_to_insert_mol[0] = mol_id
+                        mutated_mol.SetProp('_Name', mol_id)
+                        child.mutation.append((idxs_to_mutate[k], mutated_mol))
+                        prepared_data_to_db_list.append(tuple(data_to_insert_mol))
+                        not_uniq_mutations.remove(idxs_to_mutate[k])
+                n += 1
+
         p.close()
 
         # for idx in range(len(child.genes)):
@@ -727,13 +742,17 @@ class GeneticAlgorithm(object):
         """
         cur = self._conn.cursor()
         initial_mol_ids = [i[0] for i in cur.execute(f"SELECT id FROM mols WHERE iteration = 0")]
-        self.initial_data = self.__get_mol_from_db(mol_ids=initial_mol_ids)
+        start_data = self.__get_mol_from_db(mol_ids=initial_mol_ids)
 
-        random_idxs = list(range(len(self.initial_data)))
+        random_idxs = list(range(len(start_data)))
         self.random.shuffle(random_idxs)
-        self.initial_data = list(np.array(self.initial_data)[random_idxs])
+        start_data = list(np.array(start_data)[random_idxs])
 
         n_required_mols = self.population_size * self.max_gene_len
+
+        self.smi_uniq_pool.update(set((mol.GetProp('__smi') for mol in start_data)))
+
+        self.initial_data = start_data.copy()
 
         if len(self.initial_data) == n_required_mols:
             logging.info('Initial population: Use mutation procedure to create input data')
@@ -741,23 +760,31 @@ class GeneticAlgorithm(object):
         if len(self.initial_data) < n_required_mols:
             prepared_data_to_db_list = []
             logging.info('Initial population: Use mutation procedure to create input data')
-
             # add kwargs support
             self._conn.close()
             self._conn = None
             n = 0
+            p = Pool(self.ncpu)
             while len(self.initial_data) < n_required_mols:
                 if n > n_required_mols * max_attempt:
                     break
-                p = Pool(self.ncpu)
-                idxs_to_mutate = [self.random.randint(0, len(self.initial_data)-1) for _ in range(n_required_mols - len(self.initial_data))]
-                for mutated_mol, data_to_insert_mol in p.map(self._mp_mutate_mol, list(np.array(self.initial_data)[idxs_to_mutate])):
+                idxs_to_mutate = [self.random.randint(0, len(start_data)-1) for _ in range(n_required_mols - len(self.initial_data))]
+                for mutated_mol, data_to_insert_mol in p.map(self._mp_mutate_mol, np.array(start_data)[idxs_to_mutate]):
                     if mutated_mol is not None:
-                        self.initial_data.append(mutated_mol)
-                        prepared_data_to_db_list.append(data_to_insert_mol)
+                        # only uniq mutations
+                        mutated_smi = data_to_insert_mol[2]
+                        if mutated_smi not in self.smi_uniq_pool:
+                            self.smi_uniq_pool.add(mutated_smi)
+                            self.n_mol += 1
+                            mol_id = str(self.n_iteration).zfill(3) + '-' + str(self.n_mol).zfill(6) + '-' + '00' #stereoid
+                            data_to_insert_mol[0] = mol_id
+                            mutated_mol.SetProp('_Name', mol_id)
+                            self.initial_data.append(mutated_mol)
+                            prepared_data_to_db_list.append(tuple(data_to_insert_mol))
                     else:
                         n += 1
-                p.close()
+
+            p.close()
 
             self._conn = sqlite3.connect(self.out_db)
             cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'protected_user_canon_ids']
