@@ -789,7 +789,7 @@ class GeneticAlgorithm(object):
             self._conn = sqlite3.connect(self.out_db)
             cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'protected_user_canon_ids']
             eadb.insert_db(self.out_db, data=prepared_data_to_db_list, cols=cols)
-            logging.debug(f'iteration {self.n_iteration}, new mols: {len(prepared_data_to_db_list)} were inserted in DB')
+            logging.debug(f'iteration {self.n_iteration}, {len(prepared_data_to_db_list)} new molecules were inserted in DB')
 
         self.__create_initial_population()
         # if self.fname.lower().endswith('.sdf'):
@@ -1165,7 +1165,7 @@ def main():
         if iteration is None:
             raise IOError("The last iteration could not be retrieved from the database. Please check it.")
         make_docking = True
-        print(f'Start iteratuion from: {iteration}')
+        logging.info(f'Start iteration from: {iteration}')
 
     else:
         database.create_db(args.output, args, args_to_save=['protein_h'])
