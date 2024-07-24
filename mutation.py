@@ -559,10 +559,9 @@ class GeneticAlgorithm(object):
         for mutated_res in res:
             if mutated_res:
                 mutated_mol = mutated_res[1]
-                mol_mw, mol_rtb, mol_logp = (Chem.Descriptors.MolWt(mutated_mol), auxiliary.calc_rtb(mutated_mol),
-                                             MolLogP(mutated_mol))
+                mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa = database.calc_properties(mutated_mol)
                 if (mol_mw <= (self.max_mw + self.max_mw_range) and mol_rtb <= (self.max_rtb + self.max_rtb_range)
-                        and mol_logp <= (self.max_logp + self.max_logp_range)):
+                        and mol_logp <= (self.max_logp + self.max_logp_range)) and mol_tpsa <= (self.max_tpsa + self.max_tpsa_range):
                     mutated_res = {mol_to_mutate: [mutated_mol]}
                     # mutated_mol, smi_tmp = mutated_res
                     # return mol only
