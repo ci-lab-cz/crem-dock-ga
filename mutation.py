@@ -389,7 +389,7 @@ class GeneticAlgorithm(object):
                 if terms[mutation.GetProp('_Name')] is None:
                     continue
 
-                diff = terms[mutation.GetProp('_Name')] - terms[mutated_member.GetProp('_Name')]
+                diff = round(terms[mutation.GetProp('_Name')] - terms[mutated_member.GetProp('_Name')], 3)
                 if diff > 0 or self.random.random() < np.exp(10*diff):
                     if self.verbose:
                         logging.debug(f'Accepted mutation activation value:\n. '
