@@ -93,13 +93,11 @@ def get_rmsd(child_mol, parent_mol):
         if not mcs:
             return float('inf')
         patt = Chem.MolFromSmarts(mcs.smartsString)
-        refMatch, molMatch = parent_mol.GetSubstructMatches(patt, uniquify=False), \
+        parentMatch, childMatch = parent_mol.GetSubstructMatches(patt, uniquify=False), \
             child_mol.GetSubstructMatches(patt, uniquify=False)
-        print('MCS', refMatch, molMatch)
-        for ids_ref in refMatch:
-            for ids_mol in molMatch:
-                diff = np.array(child_mol.GetConformer().GetPositions()[ids_mol,]) - np.array(
-                    parent_mol.GetConformer().GetPositions()[ids_ref,])
+        for ids_parent in parentMatch:
+            for ids_child in childMatch:
+                diff = (np.array(child_mol.GetConformer().GetPositions()[ids_child,])-np.array(parent_mol.GetConformer().GetPositions()[ids_parent,]))
                 rms = np.sqrt((diff ** 2).sum() / len(diff))
                 if rms < best_rms:
                     best_rms = rms
