@@ -25,7 +25,6 @@ from easydock import database as eadb
 from easydock.run_dock import get_supplied_args, docking
 import user_protected_atoms
 import molecules
-import auxiliary
 
 import arg_types
 
@@ -362,12 +361,15 @@ class GeneticAlgorithm(object):
             chromosome = self.current_population[n]
             for mutation_position, mutation in chromosome.mutation:
                 mutated_member = chromosome.genes[mutation_position]
+                # update mol_id if mutation was obtained on the previous iteration
+                id_term = self.__get_terms_for_smi([mutation.GetProp('__smi')], terms=['id'])
+                mutation.SetProp('_Name', id_term[0][0])
+                mutation = self.__get_mol_from_db(mol_ids=[mutation.GetProp('_Name')])
+                if mutation:
+                    mutation = mutation[0]
+
                 terms = dict(self.__get_terms_for_smi([mutated_member.GetProp('__smi'), mutation.GetProp('__smi')],
                                                       terms=['id', ev_term]))
-                # update mol_id if mutation was obtained on the previous iteration
-                if mutation.GetProp('_Name') not in terms.keys():
-                    id_term = self.__get_terms_for_smi([mutation.GetProp('__smi')], terms=['id'])
-                    mutation.SetProp('_Name', id_term[0][0])
                 if terms[mutation.GetProp('_Name')] is None:
                     continue
 
@@ -379,12 +381,10 @@ class GeneticAlgorithm(object):
                     if self.verbose:
                         logging.debug(f'Accepted mutation activation value:\n. '
                                       f'diff={diff}. from {terms[mutated_member.GetProp("_Name")]} to {terms[mutation.GetProp("_Name")]}')
-                    mutation.SetDoubleProp('_Fitness',
-                                           float(self.__get_terms_for_smi(smi_list=[mutation.GetProp('__smi')],
-                                                                          terms=['mol_fitness'])[0][0]))
-                    mutation.SetDoubleProp('_DockingScore',
-                                           float(self.__get_terms_for_smi(smi_list=[mutation.GetProp('__smi')],
-                                                                          terms=['docking_score'])[0][0]))
+                    # mutation.SetDoubleProp('_Fitness', float(self.__get_terms_for_smi(smi_list=[mutation.GetProp('__smi')],
+                    #                                                       terms=['mol_fitness'])[0][0]))
+                    # mutation.SetDoubleProp('_DockingScore', float(self.__get_terms_for_smi(smi_list=[mutation.GetProp('__smi')],
+                    #                                                       terms=['docking_score'])[0][0]))
                     self.current_population[n].genes[mutation_position] = mutation
                 else:
                     logging.debug(f'Have not accepted mutation activation value:\n. '
