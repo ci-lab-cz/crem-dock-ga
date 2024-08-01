@@ -106,8 +106,10 @@ def get_protected_canon_ids(mol, prop_name='protected_crem'):
     :return:
     """
     output = list()
+    atom_ids = []
     mol = Chem.AddHs(mol)
     for i, atom in zip(Chem.CanonicalRankAtoms(mol), mol.GetAtoms()):
         if atom.HasProp(prop_name) and atom.GetBoolProp(prop_name):
             output.append(i)
-    return sorted(output)
+            atom_ids.append(atom.GetIdx())
+    return sorted(output), atom_ids

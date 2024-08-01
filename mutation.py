@@ -493,7 +493,7 @@ class GeneticAlgorithm(object):
                     canon_idxs=list(map(int, mol_to_mutate.GetProp('protected_user_canon_ids').split(',')))))
         else:
             _protected_user_ids = []
-        # TODO does mutation need neutralization?
+        # TODO does mutation need neutralization? only if 3d form used
         if not max_size:
             max_size = self.__get_dynamic_max_size_for_mutation(
                 docking_score=mol_to_mutate.GetDoubleProp('_DockingScore'))
@@ -636,7 +636,7 @@ class GeneticAlgorithm(object):
         while not_uniq_mutations:
             if n > 10:
                 break
-            for k, (res) in enumerate(p.map(self._mp_mutate_mol, list(np.array(child.genes)[idxs_to_mutate]))):
+            for k, (res) in enumerate(p.map(partial(self._mp_mutate_mol, **kwargs), list(np.array(child.genes)[idxs_to_mutate]))):
                 for mutated_mol, data_to_insert_mol in res.items():
                     if mutated_mol is not None:
                         mutated_smi = data_to_insert_mol[2]
@@ -695,7 +695,7 @@ class GeneticAlgorithm(object):
         # insert new data to db
         self._conn = sqlite3.connect(self.out_db)
         # TODO cols from dict? future changes are not going to disrupt codes
-        cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'protected_user_canon_ids']
+        cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'protected_user_canon_ids', 'protected_fragment']
         eadb.insert_db(self.out_db, data=prepared_data_to_db_list, cols=cols)
 
         logging.debug(f'fill new_population iteration:{self.n_iteration}')
@@ -814,7 +814,7 @@ class GeneticAlgorithm(object):
                     self._conn = sqlite3.connect(self.out_db)
 
                 cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa',
-                        'protected_user_canon_ids']
+                        'protected_user_canon_ids', 'protected_fragment']
                 eadb.insert_db(self.out_db, data=prepared_data_to_db_list, cols=cols)
 
                 logging.debug(

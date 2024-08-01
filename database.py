@@ -40,6 +40,7 @@ def create_db(fname, args, args_to_save):
     cur.execute("ALTER TABLE mols ADD rmsd REAL")
     cur.execute("ALTER TABLE mols ADD plif_sim REAL")
     cur.execute("ALTER TABLE mols ADD protected_user_canon_ids TEXT DEFAULT NULL")
+    cur.execute("ALTER TABLE mols ADD protected_fragment TEXT DEFAULT NULL")
     conn.commit()
     conn.close()
 
@@ -249,11 +250,13 @@ def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_log
             # canonical ids are computed for fully hydrogenized molecules
             child_protected_canon_user_id = None
             if parent_mol.HasProp('protected_user_canon_ids'):
-                child_protected_canon_user_id = get_protected_canon_ids(m)
+                child_protected_canon_user_id, child_protected_user_id = get_protected_canon_ids(m)
                 child_protected_canon_user_id = ','.join(map(str, child_protected_canon_user_id))
+                fragment_smiles = Chem.MolFragmentToSmiles(m, child_protected_user_id)
+
             data.append((mol_id, iteration, Chem.MolToSmiles(Chem.RemoveHs(m), isomericSmiles=True),
                          parent_mol.GetProp('_Name'), mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa,
-                         child_protected_canon_user_id))
+                         child_protected_canon_user_id, fragment_smiles))
     return data
 
 
