@@ -689,6 +689,7 @@ class GeneticAlgorithm(object):
             new_population.append(child1)
             prepared_data_to_db_list.extend(data_to_insert_child1)
             if len(new_population) < self.population_size:
+                new_population.append(child2)
                 prepared_data_to_db_list.extend(data_to_insert_child2)
         # p.close()
 
