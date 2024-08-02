@@ -500,7 +500,7 @@ class GeneticAlgorithm(object):
         :param kwargs: CReM kwargs
         :return:
         '''
-        mol_to_mutate = Chem.AddHs(mol, addCoords=True)
+        mol_to_mutate = Chem.AddHs(mol)
         if mol_to_mutate.HasProp('protected_user_canon_ids'):
             _protected_user_ids = set(
                 user_protected_atoms.get_atom_idxs_for_canon(
