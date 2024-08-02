@@ -525,6 +525,13 @@ class GeneticAlgorithm(object):
         #         protected_ids.append(a.GetIdx())
         #         a.ClearProp('__tmp')
 
+        logging.debug(f'Mutate mol. max_replacements: {batch_size * return_n_mol} '
+                      f'Return n_mol: {return_n_mol} '
+                      f'max_size: {max_size} '
+                      f'max_inc: {max_inc} '
+                      f'min_inc: {min_inc} '
+                      f'kwargs: {kwargs} ')
+
         res = list(mutate_mol(mol_to_mutate, protected_ids=_protected_user_ids, return_mol=True,
                               max_replacements=batch_size * return_n_mol, max_size=max_size,
                               ncores=ncores, db_name=self.db_fragment, min_inc=-4, max_inc=max_inc,
@@ -699,7 +706,8 @@ class GeneticAlgorithm(object):
         self._conn = None
 
         # p = Pool(self.ncpu)
-        for child1, child2, data_to_insert_child1, data_to_insert_child2 in map(self.fill_new_chromosome,
+        for child1, child2, data_to_insert_child1, data_to_insert_child2 in map(partial(self.fill_new_chromosome,
+                                                                                        **kwargs),
                                                                                 range(repeat_mutate)):
             new_population.append(child1)
             prepared_data_to_db_list.extend(data_to_insert_child1)
