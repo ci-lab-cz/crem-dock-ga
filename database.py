@@ -128,10 +128,11 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                     name = '000-' + str(i).zfill(6)
                 mol.SetProp('_Name', name + '_0')
                 mol = Chem.AddHs(mol, addCoords=True)
-                protected_user_canon_ids = None
+                protected_user_canon_ids, protected_fragment_smiles = None, None
                 if mol.HasProp('protected_user_ids'):
                     # rdkit numeration starts with 0 and sdf numeration starts with 1
                     protected_user_ids = [int(idx) - 1 for idx in mol.GetProp('protected_user_ids').split(',')]
+                    protected_fragment_smiles = Chem.MolFragmentToSmiles(mol, protected_user_ids)
                     protected_user_canon_ids = ','.join(map(str, get_canon_for_atom_idx(mol, protected_user_ids)))
                 mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa = calc_properties(mol)
                 data.append((f'{prefix}-{name}' if prefix else name,
@@ -143,8 +144,9 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                              mol_qed,
                              mol_tpsa,
                              Chem.MolToMolBlock(mol),
-                             protected_user_canon_ids))
-        cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'mol_block', 'protected_user_canon_ids']
+                             protected_user_canon_ids,
+                             protected_fragment_smiles))
+        cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'mol_block', 'protected_user_canon_ids', 'protected_fragment']
     else:
         raise ValueError('input file with fragments has unrecognizable extension. '
                          'Only SMI, SMILES and SDF are allowed.')
@@ -248,15 +250,15 @@ def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_log
                 mol_id = f'{prefix}-{mol_id}'
             # save canonical protected atom ids because we store mols as SMILES and lost original atom enumeration
             # canonical ids are computed for fully hydrogenized molecules
-            child_protected_canon_user_id = None
+            child_protected_canon_user_id, protected_fragment_smiles = None, None
             if parent_mol.HasProp('protected_user_canon_ids'):
                 child_protected_canon_user_id, child_protected_user_id = get_protected_canon_ids(m)
                 child_protected_canon_user_id = ','.join(map(str, child_protected_canon_user_id))
-                fragment_smiles = Chem.MolFragmentToSmiles(m, child_protected_user_id)
+                protected_fragment_smiles = Chem.MolFragmentToSmiles(m, child_protected_user_id)
 
             data.append((mol_id, iteration, Chem.MolToSmiles(Chem.RemoveHs(m), isomericSmiles=True),
                          parent_mol.GetProp('_Name'), mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa,
-                         child_protected_canon_user_id, fragment_smiles))
+                         child_protected_canon_user_id, protected_fragment_smiles))
     return data
 
 
