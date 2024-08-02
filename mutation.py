@@ -467,6 +467,9 @@ class GeneticAlgorithm(object):
         diff = self.max_mw - mol.GetDoubleProp('__mw')
         return max(min(floor(diff / 14), max_inc),
                    0)  # will get an integer in the range from 0 to some number which is not larger than input max_inc
+    def __get_optim_min_inc(self, mol):
+        diff = mol.GetDoubleProp('__mw') - 300
+        return min(round(-1*floor(diff / 14)), -2)
 
     def _get_mutated_mol(self, mol_to_mutate, batch_size=10, return_n_mol=1, max_size=None, ncores=1, **kwargs):
         for mutated_mol in self.__get_mutated_mol(mol_to_mutate, batch_size=batch_size,
@@ -514,6 +517,7 @@ class GeneticAlgorithm(object):
                 docking_score=mol_to_mutate.GetDoubleProp('_docking_score'))
             logging.debug(f'Use dynamic mutation max size: {max_size}')
         max_inc = self.__get_optim_max_inc(mol_to_mutate)
+        min_inc = self.__get_optim_min_inc(mol_to_mutate)
 
         # remove explicit hydrogen and charges and redefine protected atom ids
         # for i in _protected_user_ids:
@@ -534,7 +538,7 @@ class GeneticAlgorithm(object):
 
         res = list(mutate_mol(mol_to_mutate, protected_ids=_protected_user_ids, return_mol=True,
                               max_replacements=batch_size * return_n_mol, max_size=max_size,
-                              ncores=ncores, db_name=self.db_fragment, min_inc=-4, max_inc=max_inc,
+                              ncores=ncores, db_name=self.db_fragment, min_inc=min_inc, max_inc=max_inc,
                               symmetry_fixes=True,
                               # TODO check if mutation need limitation
                               # mw=(1, mw), rtb=(0, rtb), logp=(-100, logp), tpsa=(0, tpsa),
