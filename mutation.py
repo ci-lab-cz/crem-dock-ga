@@ -862,6 +862,14 @@ class GeneticAlgorithm(object):
                 logging.debug(f'Max size: {max_size}')
                 logging.debug(f'return_n_mol_coeff: {return_n_mol_coeff}')
 
+        if len(self.initial_data) > n_required_mols:
+            # get best N molecules
+            logging.debug(f'Generated more candidates than necessary. Best topN molecules will be selected')
+            logging.debug(f'Before: {len(self.initial_data)} {self.initial_data} {[i.GetProp("_mol_fitness") for i in self.initial_data]}')
+            self.initial_data.sort(key=lambda x: x.GetDoubleProp('_mol_fitness'), reverse=self.maximise_fitness)
+            self.initial_data = self.initial_data[:n_required_mols]
+            logging.debug(f'After: {len(self.initial_data)} {self.initial_data} {[i.GetProp("_mol_fitness") for i in self.initial_data]}')
+
         if len(self.initial_data) < n_required_mols:
             logging.debug(f'Could not find enough initial candidates. '
                           f'Missing {n_required_mols - len(self.initial_data)}.'
