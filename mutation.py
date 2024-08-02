@@ -1183,6 +1183,9 @@ def main():
                         help='context radius for replacement.')
     parser.add_argument('--min_freq', default=0, type=int,
                         help='the frequency of occurrence of the fragment in the source database.')
+    parser.add_argument('--replace_cycles', action='store_true', default=False,
+                        help='looking for replacement of a fragment containing cycles irrespectively of the fragment size.')
+
     parser.add_argument('--no_tautomerization', action='store_true', default=False,
                         help='disable tautomerization of molecules during protonation (applicable to chemaxon only).')
     parser.add_argument('--protonation', default=None, required=False, choices=['chemaxon', 'pkasolver'],
@@ -1342,7 +1345,7 @@ def main():
         attr = dict(vars(g))
         logging.info(f'Setting {attr}\n')
 
-        g.run(radius=args.radius, min_freq=args.min_freq)
+        g.run(radius=args.radius, min_freq=args.min_freq, replace_cycles=args.replace_cycles)
 
     except Exception as e:
         logging.exception(e, stack_info=True)
