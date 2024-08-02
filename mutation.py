@@ -1,4 +1,5 @@
 import argparse
+from itertools import chain
 import copy
 import math
 from math import floor
@@ -139,16 +140,25 @@ class GeneticAlgorithm(object):
         self.verbose = verbose
 
     def restore_chromosomes_fromdb(self):
+        self.__make_docking()
+
         cur = self._conn.cursor()
         res = list(cur.execute("SELECT * FROM zgenetics_iteration"))
         current_population = []
 
-        for n_chrom, mol_ids in res:
-            genes = self.__get_mol_from_db(mol_ids.split(','))
+        for n_chrom, molids in res:
+            molids = molids.split(',')
+            mols = self.__get_mol_from_db(molids)
+            # to proceed duplicates
+            mols_dict = {mol.GetProp('_Name'): mol for mol in mols}
+            print(mols_dict)
+            genes = [mols_dict[molid] for molid in molids if molid in mols_dict.keys()]
             chromosome = Chromosome(genes)
             current_population.append(chromosome)
 
         self.current_population = current_population
+        logging.debug(f'Restore population. Chromosomes: {len(self.current_population)}')
+        logging.debug(f'Restore population. Genes: {[len(i.genes) for i in self.current_population]}')
 
         # remove from next
         # cur = self._conn.cursor()
@@ -170,10 +180,14 @@ class GeneticAlgorithm(object):
         #                                 """, (fcsp3_bm, gene.GetProp('_Name')))
         #             self._conn.commit()
 
-        self.__make_docking()
         self.calculate_genes_fitness()
         self.calculate_population_fitness()
         self.rank_population()
+
+        cur = self._conn.cursor()
+        self.smi_uniq_pool = set(chain.from_iterable(list(cur.execute("SELECT smi FROM mols"))))
+        self.n_mol = len(list(cur.execute("SELECT id FROM mols WHERE parent_id IS NOT NULL")))
+        cur.close()
 
     def __get_mol_from_db(self, mol_ids, add_sql=None):
         cur = self._conn.cursor()
