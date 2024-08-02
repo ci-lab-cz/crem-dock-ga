@@ -205,9 +205,9 @@ class GeneticAlgorithm(object):
             m.SetProp('__smi', items[1])
             m.SetDoubleProp('__mw', float(items[3]))
             if items[4] is not None:
-                m.SetDoubleProp('_Fitness', float(items[4]))
+                m.SetDoubleProp('_mol_fitness', float(items[4]))
             if items[5] is not None:
-                m.SetDoubleProp('_DockingScore', float(items[5]))
+                m.SetDoubleProp('_docking_score', float(items[5]))
             if items[2] is not None:
                 m.SetProp('protected_user_canon_ids', items[2])
             m = Chem.AddHs(m)
@@ -395,9 +395,9 @@ class GeneticAlgorithm(object):
                     if self.verbose:
                         logging.debug(f'Accepted mutation activation value:\n. '
                                       f'diff={diff}. from {terms[mutated_member.GetProp("_Name")]} to {terms[mutation.GetProp("_Name")]}')
-                    # mutation.SetDoubleProp('_Fitness', float(self.__get_terms_for_smi(smi_list=[mutation.GetProp('__smi')],
+                    # mutation.SetDoubleProp('_mol_fitness, float(self.__get_terms_for_smi(smi_list=[mutation.GetProp('__smi')],
                     #                                                       terms=['mol_fitness'])[0][0]))
-                    # mutation.SetDoubleProp('_DockingScore', float(self.__get_terms_for_smi(smi_list=[mutation.GetProp('__smi')],
+                    # mutation.SetDoubleProp('_docking_score', float(self.__get_terms_for_smi(smi_list=[mutation.GetProp('__smi')],
                     #                                                       terms=['docking_score'])[0][0]))
                     self.current_population[n].genes[mutation_position] = mutation
                 else:
@@ -435,6 +435,7 @@ class GeneticAlgorithm(object):
         idxs_random_child1 = rand.sample(range(len(parent_1)), crossover_random_part)
         idxs_random_child2 = rand.sample(range(len(parent_2)), crossover_random_part)
         child1, child2 = parent_1, parent_2
+
         for id1, id2 in zip(idxs_random_child1, idxs_random_child2):
             child1[id2], child2[id1] = parent_2[id2], parent_1[id1]
 
@@ -510,7 +511,7 @@ class GeneticAlgorithm(object):
         # TODO does mutation need neutralization? only if 3d form used
         if not max_size:
             max_size = self.__get_dynamic_max_size_for_mutation(
-                docking_score=mol_to_mutate.GetDoubleProp('_DockingScore'))
+                docking_score=mol_to_mutate.GetDoubleProp('_docking_score'))
             logging.debug(f'Use dynamic mutation max size: {max_size}')
         max_inc = self.__get_optim_max_inc(mol_to_mutate)
 
@@ -594,14 +595,14 @@ class GeneticAlgorithm(object):
         """
         for chromosome in self.current_population:
             for gene in chromosome.genes:
-                if not gene.HasProp('_Fitness') or update:
-                    gene.SetDoubleProp('_Fitness', float(self.__get_terms_for_smi(smi_list=[gene.GetProp('__smi')],
+                if not gene.HasProp('_mol_fitness') or update:
+                    gene.SetDoubleProp('_mol_fitness', float(self.__get_terms_for_smi(smi_list=[gene.GetProp('__smi')],
                                                                                   terms=['mol_fitness'])[0][0]))
-                if not gene.HasProp('_DockingScore'):
-                    gene.SetDoubleProp('_DockingScore',
+                if not gene.HasProp('_docking_score'):
+                    gene.SetDoubleProp('_docking_score',
                                        float(self.__get_terms_for_smi(smi_list=[[gene.GetProp('__smi')]],
                                                                       terms=['docking_score'])[0][0]))
-                    # gene.SetDoubleProp('_Fitness', self.fitness_gene_function(gene, self._conn))
+                    # gene.SetDoubleProp('_mol_fitness, self.fitness_gene_function(gene, self._conn))
 
     def calculate_population_fitness(self):
         """Calculate the fitness of every member of the given population using
@@ -754,7 +755,7 @@ class GeneticAlgorithm(object):
 
         self.smi_uniq_pool.update(set((mol.GetProp('__smi') for mol in start_data)))
 
-        self.initial_data = [mol for mol in start_data.copy() if mol.GetDoubleProp('_Fitness') > 0]
+        self.initial_data = [mol for mol in start_data.copy() if mol.GetDoubleProp('_mol_fitness') > 0]
 
         if len(self.initial_data) == n_required_mols:
             logging.info('Initial population: Use input data')
@@ -1127,8 +1128,8 @@ def fitness_func(genes):
         diversity_values = [1 - i for i in sim_values]
         return round(np.median(diversity_values), 3)
 
-    # median_fitness_genes = np.median([float(i.GetProp('_Fitness')) for i in genes])
-    mean_fitness_genes = np.mean([float(i.GetProp('_Fitness')) for i in genes])
+    # median_fitness_genes = np.median([float(i.GetProp('_mol_fitness)) for i in genes])
+    mean_fitness_genes = np.mean([float(i.GetProp('_mol_fitness')) for i in genes])
     median_diversity = calc_median_diversity(genes)
 
     # return round(pow(mean_fitness_genes*mean_fitness_genes * median_diversity, 1/3), 3)
