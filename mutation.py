@@ -459,9 +459,9 @@ class GeneticAlgorithm(object):
             if docking_score > -5: return 15
             if docking_score > -7: return 10
             if docking_score > -9: return 6
-            if docking_score > -12: return 4
-            if docking_score > -15: return 3
-            if docking_score < -15: return 2
+            if docking_score > -12: return 5
+            if docking_score > -15: return 4
+            if docking_score < -15: return 3
 
     def __get_optim_max_inc(self, mol, max_inc=2):
         diff = self.max_mw - mol.GetDoubleProp('__mw')
