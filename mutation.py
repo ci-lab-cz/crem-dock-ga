@@ -516,6 +516,7 @@ class GeneticAlgorithm(object):
             max_size = self.__get_dynamic_max_size_for_mutation(
                 docking_score=mol_to_mutate.GetDoubleProp('_docking_score'))
             logging.debug(f'Use dynamic mutation max size: {max_size}')
+
         max_inc = self.__get_optim_max_inc(mol_to_mutate)
         min_inc = self.__get_optim_min_inc(mol_to_mutate)
 
@@ -542,7 +543,7 @@ class GeneticAlgorithm(object):
                               symmetry_fixes=True,
                               # TODO check if mutation need limitation
                               # mw=(1, mw), rtb=(0, rtb), logp=(-100, logp), tpsa=(0, tpsa),
-                              replace_cycles=False, **kwargs))
+                              **kwargs))
 
         mutated_res_dict = {mol_to_mutate: []}
         for mutated_res in res:
@@ -825,8 +826,15 @@ class GeneticAlgorithm(object):
                     p.close()
                     p.join()
 
-                if n % 2 == 0:
+                if n < 10 and n % 2 == 0:
                     max_size += 1
+                if n % 10 == 0:
+                    max_size += 5
+                elif n > 10:
+                    max_size += 1
+                if n % 5 == 0:
+                    kwargs['replace_cycles'] = True
+
                 return_n_mol_coeff *= 2
 
                 if not molids_to_dock:
@@ -835,6 +843,7 @@ class GeneticAlgorithm(object):
                     logging.debug(f'Init mols: {[i.GetProp("_Name") for i in self.initial_data]}')
                     logging.debug(f'Max size: {max_size}')
                     logging.debug(f'return_n_mol_coeff: {return_n_mol_coeff}')
+                    logging.debug(f'N attempt: {n} ')
                     continue
 
                 if not self._conn:
