@@ -930,7 +930,7 @@ class GeneticAlgorithm(object):
             logging.info(f'initial iteration created: {self.n_iteration}')
 
         for self.n_iteration in range(self.n_iteration + 1, self.generations + 1):
-            logging.info(f'Restart initial iteration from: {self.n_iteration}')
+            logging.info(f'Start iteration from: {self.n_iteration}')
             self.create_next_generation(**kwargs)
             logging.info(f'Iteration {self.n_iteration} has been completed')
 
@@ -1273,7 +1273,9 @@ def main():
         # allowed command line args have precedence over stored ones, others will be ignored
         supplied_args = get_supplied_args(parser)
         # allow update of only given arguments
-        supplied_args = tuple(arg for arg in supplied_args if arg in ['output', 'db', 'hostfile', 'ncpu'])
+        supplied_args = tuple(arg for arg in supplied_args if arg in ['output', 'db',
+                                                                      'hostfile', 'ncpu',
+                                                                      'n_iteration'])
         for arg in supplied_args:
             del args_dict[arg]
         args.__dict__.update(args_dict)
