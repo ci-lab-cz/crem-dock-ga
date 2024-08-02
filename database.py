@@ -167,7 +167,11 @@ def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1
     cur = conn.cursor()
     if not mol_ids:
         iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0] + 1
-        mol_ids = get_docked_mol_ids(conn, iteration)
+        if plif_ref is not None:
+            add_sql = " AND (rmsd IS NULL OR plif_sim IS NULL)"
+        else:
+            add_sql = " AND rmsd IS NULL"
+        mol_ids = get_docked_mol_ids(conn, iteration, add_sql=add_sql)
     mols = get_mols(conn, mol_ids)
     # parent_ids and parent_mols can be empty if all compounds do not have parents
     parent_ids = dict(eadb.select_from_db(cur,
@@ -278,7 +282,7 @@ def get_docked_mol_data(conn, iteration):
     return df
 
 
-def get_docked_mol_ids(conn, iteration):
+def get_docked_mol_ids(conn, iteration, add_sql=''):
     """
     Returns mol_ids for molecules which where docked at the given iteration and conversion to mol block was successful
     :param conn:
@@ -286,7 +290,9 @@ def get_docked_mol_ids(conn, iteration):
     :return:
     """
     cur = conn.cursor()
-    res = cur.execute(f"SELECT id FROM mols WHERE iteration = '{iteration - 1}' AND mol_block IS NOT NULL")  # TODO: use docking_score instead of mol_block
+    sql = f"SELECT id FROM mols WHERE iteration = '{iteration - 1}' AND mol_block IS NOT NULL"  # TODO: use docking_score instead of mol_block
+    sql += add_sql
+    res = cur.execute(sql)
     return [i[0] for i in res]
 
 
