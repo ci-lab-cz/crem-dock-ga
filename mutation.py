@@ -275,8 +275,8 @@ class GeneticAlgorithm(object):
             iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
             molids = database.get_docked_mol_ids(self._conn, iteration + 1)
 
-        smi_list = [i[0] for i in cur.execute(
-            f"SELECT smi FROM mols WHERE id IN ({','.join('?' * len(molids))}) AND mol_block IS NOT NULL", molids)]
+        smi_list = list(chain.from_iterable(cur.execute(
+            f"SELECT smi FROM mols WHERE id IN ({','.join('?' * len(molids))}) AND mol_block IS NOT NULL", molids)))
         mols_terms = {i[0]: {k: j for k, j in zip(self.terms, i[1:])} for i in
                       self.__get_terms_for_smi(smi_list, terms=['id'] + self.terms)}
 
@@ -288,9 +288,9 @@ class GeneticAlgorithm(object):
         if self.dynamic_sigmoid_param_dict != dynamic_sigmoid_param_dict_tmp:
             logging.info(
                 f'Update dynamic fitness function: from {self.dynamic_sigmoid_param_dict} to {dynamic_sigmoid_param_dict_tmp}')
-            all_smiles = [i[0] for i in cur.execute(
+            all_smiles = list(chain.from_iterable(cur.execute(
                 f"SELECT smi FROM mols WHERE mol_fitness > 0 AND id NOT IN ({','.join('?' * len(molids))}) AND mol_block IS NOT NULL",
-                molids)]
+                molids)))
             db_mols_terms = {i[0]: {k: j for k, j in zip(self.terms, i[1:])} for i in
                              self.__get_terms_for_smi(all_smiles, terms=['id'] + self.terms)}
 
@@ -739,10 +739,9 @@ class GeneticAlgorithm(object):
         """
         cur = self._conn.cursor()
         if not restart:
-            initial_mol_ids = [i[0] for i in cur.execute(f"SELECT id FROM mols WHERE iteration = 0")]
+            initial_mol_ids = list(chain.from_iterable(cur.execute(f"SELECT id FROM mols WHERE iteration = 0")))
         else:
-            initial_mol_ids = [i[0] for i in
-                               cur.execute(f"SELECT id FROM mols WHERE iteration = 0 AND mol_fitness > 0")]
+            initial_mol_ids = list(chain.from_iterable(cur.execute(f"SELECT id FROM mols WHERE iteration = 0 AND mol_fitness > 0")))
 
         start_data = self.__get_mol_from_db(mol_ids=initial_mol_ids)
         logging.debug(f'Initial molecules length: {len(start_data)}')
@@ -917,8 +916,8 @@ class GeneticAlgorithm(object):
     def __update_not_docked_mols(self):
         # TODO save chromosome and gene position? not randomly search but by coordinates in chormosome
         cur = self._conn.cursor()
-        id_failed_docking = [i[0] for i in cur.execute(
-            f"SELECT id FROM mols WHERE iteration = {self.n_iteration} AND docking_score IS NULL")]
+        id_failed_docking = list(chain.from_iterable(cur.execute(
+            f"SELECT id FROM mols WHERE iteration = {self.n_iteration} AND docking_score IS NULL")))
         cur.close()
         if id_failed_docking:
             logging.warning(f'Warning. There are molecules which cannot be docked: '
