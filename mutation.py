@@ -151,7 +151,6 @@ class GeneticAlgorithm(object):
             mols = self.__get_mol_from_db(molids)
             # to proceed duplicates
             mols_dict = {mol.GetProp('_Name'): mol for mol in mols}
-            print(mols_dict)
             genes = [mols_dict[molid] for molid in molids if molid in mols_dict.keys()]
             chromosome = Chromosome(genes)
             current_population.append(chromosome)
@@ -512,13 +511,32 @@ class GeneticAlgorithm(object):
         else:
             _protected_user_ids = []
         # TODO does mutation need neutralization? only if 3d form used
-        if not max_size:
+        if not max_size and ('max_size' not in kwargs or kwargs['max_size'] is None):
             max_size = self.__get_dynamic_max_size_for_mutation(
                 docking_score=mol_to_mutate.GetDoubleProp('_docking_score'))
             logging.debug(f'Use dynamic mutation max size: {max_size}')
+        elif 'max_size' in kwargs and kwargs['max_size'] is not None:
+            max_size = kwargs['max_size']
 
-        max_inc = self.__get_optim_max_inc(mol_to_mutate)
-        min_inc = self.__get_optim_min_inc(mol_to_mutate)
+        if 'max_size' in kwargs:
+            kwargs.pop('max_size')
+
+        if 'max_inc' not in kwargs or kwargs['max_inc'] is None:
+            max_inc = self.__get_optim_max_inc(mol_to_mutate)
+        else:
+            max_inc = kwargs['max_inc']
+
+        if 'max_inc' in kwargs:
+            kwargs.pop('max_inc')
+
+        if 'min_inc' not in kwargs or kwargs['min_inc'] is None:
+            min_inc = self.__get_optim_min_inc(mol_to_mutate)
+        else:
+            min_inc = kwargs['min_inc']
+
+        if 'min_inc' in kwargs:
+            kwargs.pop('min_inc')
+
 
         # remove explicit hydrogen and charges and redefine protected atom ids
         # for i in _protected_user_ids:
@@ -746,7 +764,7 @@ class GeneticAlgorithm(object):
 
         return res
 
-    def __create_first_generation(self, max_attempt=50, restart=False, **kwargs):
+    def __create_first_generation(self, max_attempt=30, restart=False, **kwargs):
         """Create the first population, calculate the population's fitness and
         rank the population by fitness according to the order specified.
         """
@@ -777,7 +795,13 @@ class GeneticAlgorithm(object):
             # add kwargs support
             n = 0
             return_n_mol_coeff = 1
-            max_size = 3
+            if 'max_size' not in kwargs or kwargs['max_size'] is None:
+                max_size = 3
+            else:
+                max_size = kwargs['max_size']
+            if 'max_size' in kwargs:
+                kwargs.pop('max_size')
+
             p = None
 
             while len(self.initial_data) < n_required_mols:
@@ -831,7 +855,7 @@ class GeneticAlgorithm(object):
                 if n % 10 == 0:
                     max_size += 5
                 elif n > 10:
-                    max_size += 1
+                    max_size += 2
                 if n % 5 == 0:
                     kwargs['replace_cycles'] = True
 
@@ -1185,6 +1209,17 @@ def main():
                         help='the frequency of occurrence of the fragment in the source database.')
     parser.add_argument('--replace_cycles', action='store_true', default=False,
                         help='looking for replacement of a fragment containing cycles irrespectively of the fragment size.')
+    parser.add_argument('--max_size', default=None, type=int,
+                        help='maximum number of heavy atoms in a fragment to replace.'
+                             'By default, calculate automatically based on docking score')
+    parser.add_argument('--max_inc', default=None, type=int,
+                        help='maximum change of a number of heavy atoms in replacing fragments to a number of heavy atoms in replaced one.'
+                             'By default, calculate automatically based on MW')
+    parser.add_argument('--min_inc', default=None, type=int,
+                        help='minimum change of a number of heavy atoms in replacing fragments to a number of heavy atoms in'
+                        'replaced one. Negative value means that the replacing fragments would be smaller than the replaced'
+                        'one on a specified number of heavy atoms. '
+                        'By default, calculate automatically based on MW')
 
     parser.add_argument('--no_tautomerization', action='store_true', default=False,
                         help='disable tautomerization of molecules during protonation (applicable to chemaxon only).')
@@ -1347,7 +1382,9 @@ def main():
         attr = dict(vars(g))
         logging.info(f'Setting {attr}\n')
 
-        g.run(radius=args.radius, min_freq=args.min_freq, replace_cycles=args.replace_cycles)
+        g.run(radius=args.radius, min_freq=args.min_freq, replace_cycles=args.replace_cycles,
+              max_inc=args.max_inc, min_inc=args.min_inc,
+              max_size=args.max_size)
 
     except Exception as e:
         logging.exception(e, stack_info=True)
