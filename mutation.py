@@ -570,6 +570,7 @@ class GeneticAlgorithm(object):
                               # mw=(1, mw), rtb=(0, rtb), logp=(-100, logp), tpsa=(0, tpsa),
                               **kwargs))
 
+        # logging.debug(f'Mutate mol. Return mols after mutations (before filters): {len(res)}')
         mutated_res_dict = {mol_to_mutate: []}
         for mutated_res in res:
             if mutated_res:
@@ -728,28 +729,31 @@ class GeneticAlgorithm(object):
                                 6) + '-' + '00'  # stereoid
                             data_to_insert_mol[0] = mol_id
                             mutated_mol.SetProp('_Name', mol_id)
-
-                            population[N_chromosome].mutation.append((N_gene, mutated_mol))
                             prepared_data_to_db_list.append(tuple(data_to_insert_mol))
-                            not_uniq_mutations.remove(all_idxs_to_mutate[k])
-                            break#
                         else:
-                            logging.debug(f'Duplicate. {all_idxs_to_mutate[k]} '
-                                          f'Attempt {n}'
-                                          f'Iteration {self.n_iteration}')
+                            mutated_mol.SetProp('_Name', '')
+                            mol_duplicates += 1
+
+                        population[N_chromosome].mutation.append((N_gene, mutated_mol))
+                        # logging.debug(f'{N_chromosome} chr: {population[N_chromosome].mutation}')
+                        not_uniq_mutations.remove(all_idxs_to_mutate[k])
+                        break
 
             n += 1
-            batch_size *= 10
             all_idxs_to_mutate = not_uniq_mutations.copy()
-            if max_size is not None:
-                max_size += 5
-            else:
-                max_size = 10
-            kwargs['max_size'] = max_size
-            kwargs['replace_cycles'] = True
-            # if n%5 == 0:
-            #     kwargs['min_inc'] = None
-            #     kwargs['max_inc'] = None
+
+            batch_size = 2000
+
+            if n == 2:
+                batch_size = 5000
+                kwargs_failed['max_size'] = 35
+                kwargs_failed['replace_cycles'] = True
+                kwargs_failed['min_inc'] = None
+                kwargs_failed['max_inc'] = None
+            if n > 2:
+                kwargs_failed = kwargs
+                return_duplicates = True
+                batch_size = 50
 
         p.close()
         p.join()
@@ -781,7 +785,8 @@ class GeneticAlgorithm(object):
         self._conn = None
         logging.debug(f'start fill new chromosomes iteration {self.n_iteration}')
         p = Pool(self.ncpu)
-        for child1, child2 in p.map(partial(self.fill_new_chromosome), range(repeat_mutate)):
+        for child1, child2 in p.map(partial(self.fill_new_chromosome),
+                                    range(0 if not self.elitism else 1, repeat_mutate*2, 2)):
             new_population.append(child1)
             # prepared_data_to_db_list.extend(data_to_insert_child1)
             if len(new_population) < self.population_size:
@@ -791,7 +796,6 @@ class GeneticAlgorithm(object):
         logging.debug(f'finish fill new chromosomes. Iteration {self.n_iteration}')
 
         # run mutation procedure
-        import time
         s = time.time()
         logging.debug(f'start mutate new population. Iteration {self.n_iteration}')
         population, prepared_data_to_db_list = self.__mutate_population(new_population, **kwargs)
@@ -827,7 +831,6 @@ class GeneticAlgorithm(object):
             if not mutated_mol:
                 break
             res[mutated_mol] = data_to_insert_mol
-        # logging.debug(f'MP mutate mol return mols: {len(res)}')
         return res
 
     def __create_first_generation(self, max_attempt=30, restart=False, **kwargs):
@@ -923,13 +926,14 @@ class GeneticAlgorithm(object):
                     p.close()
                     p.join()
 
-                if n < 10 and n % 2 == 0:
+                if max_size < 10:
                     max_size += 1
-                if n % 10 == 0:
+                else:
                     max_size += 5
-                elif n > 10:
-                    max_size += 2
-                if n % 5 == 0:
+
+                if return_n_mol*batch_size >= 1000 and max_size >= 10:
+                    kwargs['min_inc'] = None
+                    kwargs['max_inc'] = None
                     kwargs['replace_cycles'] = True
 
                 batch_size *= 2
@@ -1290,7 +1294,8 @@ def main():
                              'The user preset value will be ignored for the molecules with no replacments with such parameters.')
     parser.add_argument('--max_inc', default=None, type=int,
                         help='maximum change of a number of heavy atoms in replacing fragments to a number of heavy atoms in replaced one.'
-                             'By default, calculate automatically based on MW')
+                             'By default, calculate automatically based on MW.'
+                             'The user preset value will be ignored for the molecules with no replacments with such parameters.')
     parser.add_argument('--min_inc', default=None, type=int,
                         help='default minimum change of a number of heavy atoms in replacing fragments to a number of heavy atoms in'
                         'replaced one. Negative value means that the replacing fragments would be smaller than the replaced'
