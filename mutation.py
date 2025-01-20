@@ -845,6 +845,7 @@ class GeneticAlgorithm(object):
             n = 0
 
             logging.debug('Start filling starting chromosomes')
+            batch_size = 5
 
             while len(self.initial_data) < n_required_mols:
                 if n > max_attempt:
@@ -856,13 +857,11 @@ class GeneticAlgorithm(object):
                 if len(start_data) == 1:
                     idxs_to_mutate = [0]
                     return_n_mol = n_required_mols - len(self.initial_data)
-                    batch_size = 5
                     map_func = map
                     ncores = self.ncpu
                 else:
                     idxs_to_mutate = [self.random.randint(0, len(start_data) - 1) for _ in
                                       range(n_required_mols - len(self.initial_data))]
-                    batch_size = 10
                     return_n_mol = 1
                     p = Pool(self.ncpu)
                     map_func = p.map
@@ -916,7 +915,7 @@ class GeneticAlgorithm(object):
                     logging.debug(f'Length: {len(self.initial_data)}')
                     logging.debug(f'Init mols: {[i.GetProp("_Name") for i in self.initial_data]}')
                     logging.debug(f'Max size: {max_size}')
-                    logging.debug(f'return_n_mol_coeff: {batch_size}')
+                    logging.debug(f'batch_size: {batch_size}')
                     logging.debug(f'N attempt: {n} ')
                     continue
 
@@ -927,15 +926,15 @@ class GeneticAlgorithm(object):
                         'protected_user_canon_ids', 'protected_fragment']
                 eadb.insert_db(self.out_db, data=prepared_data_to_db_list, cols=cols)
 
-                logging.debug(f'Len {len(molids_to_dock)}')
+                logging.debug(f'Length {len(molids_to_dock)}')
                 logging.debug(
                     f'iteration {self.n_iteration}, {len(prepared_data_to_db_list)} new molecules were inserted in DB')
                 self.__make_docking(molids=molids_to_dock)
-                self.initial_data.extend(self.__get_mol_from_db(mol_ids=molids_to_dock, add_sql='AND mol_fitness > 0'))
+                self.initial_data.extend(self.__get_mol_from_db(mol_ids=molids_to_dock, add_sql='AND mol_fitness >= 0'))
                 logging.debug(f'Length: {len(self.initial_data)}')
                 logging.debug(f'Init mols: {[i.GetProp("_Name") for i in self.initial_data]}')
                 logging.debug(f'Max size: {max_size}')
-                logging.debug(f'return_n_mol_coeff: {batch_size}')
+                logging.debug(f'batch_size: {batch_size}')
 
         logging.debug('Finish filling starting chromosomes')
 
@@ -947,7 +946,7 @@ class GeneticAlgorithm(object):
 
         if len(self.initial_data) < n_required_mols:
             logging.debug(f'Could not find enough initial candidates. '
-                          f'Missing {n_required_mols - len(self.initial_data)}.'
+                          f'Missing {n_required_mols - len(self.initial_data)} candidates.'
                           f'It will be filled by random duplicates.')
             mols_to_duplicate = [self.initial_data[self.random.randint(0, len(self.initial_data) - 1)] for _ in
                                  range(n_required_mols - len(self.initial_data))]
@@ -962,7 +961,7 @@ class GeneticAlgorithm(object):
         self.calculate_genes_fitness()
         self.calculate_population_fitness()
         self.rank_population()
-        logging.info('Finish initial iteration. ')
+        logging.info('Finish initial iteration.')
 
     def create_next_generation(self, **kwargs):
         """Create subsequent populations, calculate the population fitness and
@@ -1263,15 +1262,17 @@ def main():
                         help='looking for replacement of a fragment containing cycles irrespectively of the fragment size.')
     parser.add_argument('--max_size', default=None, type=int,
                         help='maximum number of heavy atoms in a fragment to replace.'
-                             'By default, calculate automatically based on docking score')
+                             'By default, calculate automatically based on docking score.'
+                             'The user preset value will be ignored for the molecules with no replacments with such parameters.')
     parser.add_argument('--max_inc', default=None, type=int,
                         help='maximum change of a number of heavy atoms in replacing fragments to a number of heavy atoms in replaced one.'
                              'By default, calculate automatically based on MW')
     parser.add_argument('--min_inc', default=None, type=int,
-                        help='minimum change of a number of heavy atoms in replacing fragments to a number of heavy atoms in'
+                        help='default minimum change of a number of heavy atoms in replacing fragments to a number of heavy atoms in'
                         'replaced one. Negative value means that the replacing fragments would be smaller than the replaced'
                         'one on a specified number of heavy atoms. '
-                        'By default, calculate automatically based on MW')
+                        'By default, calculate automatically based on MW.'
+                         'The user preset value will be ignored for the molecules with no replacments with such parameters.')
 
     parser.add_argument('--no_tautomerization', action='store_true', default=False,
                         help='disable tautomerization of molecules during protonation (applicable to chemaxon only).')
@@ -1355,7 +1356,7 @@ def main():
                                   logging.StreamHandler()])
 
     if os.path.isfile(args.output):
-        logging.info('Output db already exists')
+        logging.info('Output db is already existed')
         args_dict, tmpfiles = eadb.restore_setup_from_db(args.output)
         # this will ignore stored values of those args which were supplied via command line;
         # allowed command line args have precedence over stored ones, others will be ignored
