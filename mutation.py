@@ -1,4 +1,5 @@
 import argparse
+import time
 from itertools import chain
 import copy
 import math
@@ -13,7 +14,6 @@ import logging
 from operator import attrgetter
 from functools import partial
 
-import crem_grow
 from arg_types import cpu_type, filepath_type
 import numpy as np
 from crem.crem import mutate_mol
@@ -79,7 +79,7 @@ class GeneticAlgorithm(object):
         self.n_iteration = None
         self.n_mol = 0
 
-        self.tournament_size = self.population_size // 10
+        self.tournament_size = max(2, self.population_size // 10)
 
         self.config = config
         self.mol_dock_func = mol_dock_func
@@ -141,11 +141,10 @@ class GeneticAlgorithm(object):
 
     def restore_chromosomes_fromdb(self):
         self.__make_docking()
-
+        logging.debug(f'Start restoring population from db')
         cur = self._conn.cursor()
         res = list(cur.execute("SELECT * FROM zgenetics_iteration"))
         current_population = []
-
         for n_chrom, molids in res:
             molids = molids.split(',')
             mols = self.__get_mol_from_db(molids)
@@ -156,8 +155,8 @@ class GeneticAlgorithm(object):
             current_population.append(chromosome)
 
         self.current_population = current_population
-        logging.debug(f'Restore population. Chromosomes: {len(self.current_population)}')
-        logging.debug(f'Restore population. Genes: {[len(i.genes) for i in self.current_population]}')
+        logging.debug(f'Restored population. Chromosomes: {len(self.current_population)}')
+        logging.debug(f'Restored population. Genes: {[len(i.genes) for i in self.current_population]}')
 
         # remove from next
         # cur = self._conn.cursor()
@@ -375,10 +374,13 @@ class GeneticAlgorithm(object):
             for mutation_position, mutation in chromosome.mutation:
                 mutated_member = chromosome.genes[mutation_position]
                 # update mol_id if mutation was obtained on the previous iteration
-                id_term = self.__get_terms_for_smi([mutation.GetProp('__smi')], terms=['id'])
-                if not id_term:
-                    print(mutation_position, mutation.GetProp('__smi'), mutation.GetProp('_Name'))
-                mutation.SetProp('_Name', id_term[0][0])
+                if not mutation.GetProp('_Name'):
+                    id_term = self.__get_terms_for_smi([mutation.GetProp('__smi')], terms=['id'])
+                    if not id_term:
+                        logging.warning(f"Failed to find duplicate name: {mutation_position},{mutation.GetProp('__smi')}, {mutation.GetProp('_Name')}")
+                        continue
+                    mutation.SetProp('_Name', id_term[0][0])
+
                 mutation = self.__get_mol_from_db(mol_ids=[mutation.GetProp('_Name')])
                 if mutation:
                     mutation = mutation[0]
@@ -472,9 +474,11 @@ class GeneticAlgorithm(object):
         diff = mol.GetDoubleProp('__mw') - 300
         return min(round(-1*floor(diff / 14)), -2)
 
-    def _get_mutated_mol(self, mol_to_mutate, batch_size=10, return_n_mol=1, max_size=None, ncores=1, **kwargs):
+    def _get_mutated_mol(self, mol_to_mutate, batch_size=10, return_n_mol=1, max_size=None,
+                         return_duplicates=False, ncores=1, **kwargs):
         for mutated_mol in self.__get_mutated_mol(mol_to_mutate, batch_size=batch_size,
                                                   return_n_mol=return_n_mol, max_size=max_size,
+                                                  return_duplicates=return_duplicates,
                                                   ncores=ncores, **kwargs):
             if mutated_mol:
                 data_to_insert_mol = self.prep_data_to_insert_from_mutation(parent_mol=mol_to_mutate,
@@ -495,7 +499,8 @@ class GeneticAlgorithm(object):
 
         return None, None
 
-    def __get_mutated_mol(self, mol, batch_size=10, return_n_mol=1, max_size=None, ncores=1, **kwargs):
+    def __get_mutated_mol(self, mol, batch_size=10, return_n_mol=1, max_size=None,
+                          return_duplicates=False, ncores=1, **kwargs):
         '''
         mutate mol
         :param mol:
@@ -568,7 +573,7 @@ class GeneticAlgorithm(object):
         mutated_res_dict = {mol_to_mutate: []}
         for mutated_res in res:
             if mutated_res:
-                if mutated_res[0] in self.smi_uniq_pool:
+                if not return_duplicates and mutated_res[0] in self.smi_uniq_pool:
                     continue
                 mutated_mol = mutated_res[1]
                 mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa = database.calc_properties(mutated_mol)
@@ -599,9 +604,8 @@ class GeneticAlgorithm(object):
         """Select a random number of chromosomes from the population and
         return the fittest member of them all.
         """
-        if self.tournament_size == 0:
-            self.tournament_size = 2
         members = rand.sample(population, self.tournament_size)
+        logging.debug(f'tournament: {members}')
         members.sort(
             key=attrgetter('fitness'), reverse=self.maximise_fitness)
         return members[0]
@@ -667,12 +671,15 @@ class GeneticAlgorithm(object):
 
         child_1, child_2 = parent_1, parent_2
         child_1.fitness, child_2.fitness = 0, 0
+        child_1.mutation, child_2.mutation = [], []
         child_1.idx_to_mutate, child_2.idx_to_mutate = [], []
 
         child_1.genes, child_2.genes = self.__crossover_function(parent_1.genes, parent_2.genes)
 
         child_1.idx_to_mutate = self.__get_idxs_in_population_to_mutate_child(child_1, N)
         child_2.idx_to_mutate = self.__get_idxs_in_population_to_mutate_child(child_2, N+1)
+        logging.debug(f'Create new child chromosomes: {N}, {N+1}')
+        logging.debug(f'Create new child chromosomes to mutate: {child_1.idx_to_mutate}, {child_2.idx_to_mutate}')
 
         return child_1, child_2
 
@@ -684,25 +691,37 @@ class GeneticAlgorithm(object):
     def __mutate_population(self, population, **kwargs):
         prepared_data_to_db_list = []
         all_idxs_to_mutate = list(chain.from_iterable([chromosome.idx_to_mutate for chromosome in population]))
-        logging.debug(f'Start mutation of {len(all_idxs_to_mutate)} genes')
-        max_size = kwargs['max_size']
-        n = 1
-        batch_size = 100
+        logging.debug(f'Iteration: {self.n_iteration}. '
+            f'Start mutation of {len(all_idxs_to_mutate)} genes .'
+                      f'idxs: {all_idxs_to_mutate}')
+        # max_size = kwargs['max_size']
+        n = 0
+        batch_size = 50
+        return_duplicates = False
+        # stashed commit prepare_data_to_insert separately
+        mols_to_mutate = {idx_population_gene: population[idx_population_gene[0]].genes[idx_population_gene[1]] for idx_population_gene in
+                          all_idxs_to_mutate}
+        not_uniq_mutations = all_idxs_to_mutate.copy()
+        kwargs_failed = kwargs.copy()
+        mol_duplicates = 0
 
         p = Pool(self.ncpu)
-        not_uniq_mutations = all_idxs_to_mutate.copy()
         while not_uniq_mutations:
-            mols_to_mutate = [population[idx_population_gene[0]].genes[idx_population_gene[1]] for idx_population_gene in not_uniq_mutations]
-            if n > self.population_size*self.mutation_probability:
-                break
+            if n > 4:
+               break
             for k, (res) in enumerate(p.map(partial(self._mp_mutate_mol,
                                                     return_n_mol=1,
                                                     batch_size=batch_size,
-                                                    **kwargs), mols_to_mutate)):
+                                                    return_duplicates=return_duplicates,
+                                                    **kwargs_failed),
+                                            [mols_to_mutate[i] for i in not_uniq_mutations])):
                 for mutated_mol, data_to_insert_mol in res.items():
                         N_chromosome, N_gene = all_idxs_to_mutate[k]
                         mutated_smi = data_to_insert_mol[2]
-                        if mutated_smi not in self.smi_uniq_pool:
+                        uniq_smi = True if mutated_smi not in self.smi_uniq_pool else False
+                        if not return_duplicates and not uniq_smi:
+                            continue
+                        if uniq_smi:
                             self.smi_uniq_pool.add(mutated_smi)
                             self.n_mol += 1
                             mol_id = str(self.n_iteration).zfill(3) + '-' + str(self.n_mol).zfill(
@@ -736,8 +755,10 @@ class GeneticAlgorithm(object):
         p.join()
 
         logging.debug(f'Iteration: {self.n_iteration}. '
+                      f'Finish mutation of {len(mols_to_mutate)} genes. '
                       f'Failed genes to mutate: {len(not_uniq_mutations)}. '
-                      f'Attempts completed: {n} ')
+                      f'Duplicates genes: {mol_duplicates}. '
+                      f'Attempts completed: {n}. ')
 
         return population, prepared_data_to_db_list
 
@@ -793,11 +814,14 @@ class GeneticAlgorithm(object):
         logging.debug(f'accept mutation iteration finished:{self.n_iteration}')
         self.__update_last_iteration_db()
 
-    def _mp_mutate_mol(self, mol_to_mutate, return_n_mol=1, batch_size=10, max_size=None, ncores=1, **kwargs):
+    def _mp_mutate_mol(self, mol_to_mutate, return_n_mol=1,
+                       batch_size=10, max_size=None,
+                       return_duplicates=False, ncores=1, **kwargs):
         res = {}
         mol_gen = self._get_mutated_mol(mol_to_mutate, return_n_mol=return_n_mol,
-                                        batch_size=batch_size,
-                                        max_size=max_size, ncores=ncores, **kwargs)
+                                        batch_size=batch_size, max_size=max_size,
+                                        return_duplicates=return_duplicates,
+                                        ncores=ncores, **kwargs)
         for k in range(return_n_mol*batch_size):
             mutated_mol, data_to_insert_mol = next(mol_gen, (None, None))
             if not mutated_mol:
