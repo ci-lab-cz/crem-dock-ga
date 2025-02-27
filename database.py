@@ -45,24 +45,24 @@ def create_db(fname, args, args_to_save):
     conn.close()
 
 
-def add_genetics_columns(fname):
+def add_genetic_columns(fname):
     conn = sqlite3.connect(fname)
     cur = conn.cursor()
     # cur.execute("PRAGMA journal_mode=WAL")
     cur.execute("ALTER TABLE mols ADD fcsp3_bm REAL")
     cur.execute("ALTER TABLE mols ADD mol_fitness REAL DEFAULT NULL")
-    cur.execute("""CREATE TABLE IF NOT EXISTS zgenetics_iteration
+    cur.execute("""CREATE TABLE IF NOT EXISTS zgenetic_iteration
             (
-              chromosome_id INTEGER PRIMARY KEY,
-              chromosome_set TEXT
+              population_id INTEGER PRIMARY KEY,
+              population_set TEXT
             )""")
 
-    cur.execute("""CREATE TABLE IF NOT EXISTS zgenetics_log
+    cur.execute("""CREATE TABLE IF NOT EXISTS zgenetic_log
                 (
                  iteration INTEGER,
-                 chromosome_id INTEGER,
-                 chromosome_set TEXT,
-                 chromosome_smiset TEXT,
+                 population_id INTEGER,
+                 population_set TEXT,
+                 population_smiset TEXT,
                  fitness REAL
                 )""")
     conn.commit()
