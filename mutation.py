@@ -284,7 +284,8 @@ class DynamicFitness:
             if term in self.terms_maximize:
                 dynamic_sigmoid_param_dict['curve_rate'][term] = 5
             if term == 'rmsd':
-                dynamic_sigmoid_param_dict['curve_rate'][term] = -10000
+                # dynamic_sigmoid_param_dict['curve_rate'][term] = -10000
+                dynamic_sigmoid_param_dict['curve_rate'][term] = -10
 
         return dynamic_sigmoid_param_dict
 
