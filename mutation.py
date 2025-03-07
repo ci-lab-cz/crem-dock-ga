@@ -25,6 +25,7 @@ from rdkit.Chem import DataStructs
 
 import arg_types
 import database
+import get_atom_contribution
 import molecules
 import user_protected_atoms
 from arg_types import cpu_type, filepath_type
@@ -110,7 +111,7 @@ class DB_access:
         cur.close()
         self.conn.commit()
 
-    def update_last_iteration_db(self, current_replicas_populations):
+    def log_last_iteration_to_db(self, current_replicas_populations):
         cur = self.conn.cursor()
         for n, population in enumerate(current_replicas_populations):
             smi_list = ','.join([m.GetProp('__smi') for m in population.chromosomes])
@@ -120,15 +121,17 @@ class DB_access:
         cur.close()
 
     # Log info
-    def log_population_db(self, current_replicas_populations, n_iteration):
+    def log_population_info_to_db(self, current_replicas_populations, n_iteration):
         cur = self.conn.cursor()
         for n, population in enumerate(current_replicas_populations):
-            id_list = ','.join([m.GetProp('_Name') for m in population.chromosomes])
-            smi_list = ','.join([m.GetProp('__smi') for m in population.chromosomes])
+            id_join_list = ','.join([m.GetProp('_Name') for m in population.chromosomes])
+            smi_list = [m.GetProp('__smi') for m in population.chromosomes]
+            smi_join_list = ','.join(smi_list)
+            n_uniq_smi = len(set(smi_list))
             cur.execute(
-                f"""INSERT OR REPLACE INTO zgenetic_log (iteration, population_id, population_set, population_smiset, fitness)
+                f"""INSERT OR REPLACE INTO zgenetic_log (iteration, population_id, population_set, population_smiset, population_n_uniqsmi, fitness)
                                 VAlUES({n_iteration},
-                            {population.n}, '{id_list}', '{smi_list}', {population.fitness})""")
+                            {population.n}, '{id_join_list}', '{smi_join_list}', '{n_uniq_smi}', {population.fitness})""")
         self.conn.commit()
         cur.close()
 
@@ -1058,8 +1061,8 @@ class GeneticAlgorithm(object):
         for population in self.current_replicas_populations:
             population.fitness = self.dynamic_fitness.fitness_population_function(population.chromosomes)
 
-        self.db_access.log_population_db(current_replicas_populations=self.current_replicas_populations,
-                                         n_iteration=self.n_iteration)
+        self.db_access.log_population_info_to_db(current_replicas_populations=self.current_replicas_populations,
+                                                 n_iteration=self.n_iteration)
 
     def rank_population(self):
         """Sort the replicas_populations by fitness according to the order defined by

@@ -63,6 +63,7 @@ def add_genetic_columns(fname):
                  population_id INTEGER,
                  population_set TEXT,
                  population_smiset TEXT,
+                 population_n_uniqsmi INTEGER,
                  fitness REAL
                 )""")
     conn.commit()
