@@ -41,6 +41,8 @@ def create_db(fname, args, args_to_save):
     cur.execute("ALTER TABLE mols ADD plif_sim REAL")
     cur.execute("ALTER TABLE mols ADD protected_user_canon_ids TEXT DEFAULT NULL")
     cur.execute("ALTER TABLE mols ADD protected_fragment TEXT DEFAULT NULL")
+    cur.execute("ALTER TABLE mols ADD pdbqt_contribution TEXT DEFAULT NULL")
+    cur.execute("ALTER TABLE mols ADD atom_contribution_map TEXT DEFAULT NULL")
     conn.commit()
     conn.close()
 
@@ -93,6 +95,18 @@ def update_mol_fitness_db(conn, fitness_list):
                                 id = ?
                              """, (gene_fitness, mol_id))
     conn.commit()
+
+def update_pdbqt_contribution_db(conn, pdbqt_contribution_list):
+    for mol_id, pdbqt_contribution, mol_atom_contributions_dict in pdbqt_contribution_list:
+        conn.execute(f"""UPDATE mols
+                            SET
+                                pdbqt_contribution = ?,
+                                atom_contribution_map = ?
+                            WHERE
+                                id = ?
+                             """, (pdbqt_contribution, str(mol_atom_contributions_dict), mol_id))
+    conn.commit()
+
 
 def insert_starting_structures_to_db(fname, db_fname, prefix):
     """
