@@ -301,7 +301,7 @@ class DynamicFitness:
         # update fitness only for new docked mols
         if not molids:
             iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
-            molids = database.get_docked_mol_ids(self.db_access.conn, iteration + 1)
+            molids = database.get_docked_mol_ids(self.db_access.conn, iteration)
 
 
         # update max-min values of terms after mutation and docking

@@ -181,7 +181,7 @@ def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1
     """
     cur = conn.cursor()
     if not mol_ids:
-        iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0] + 1
+        iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
         if plif_ref is not None:
             add_sql = " AND (rmsd IS NULL OR plif_sim IS NULL)"
         else:
@@ -305,7 +305,7 @@ def get_docked_mol_ids(conn, iteration, add_sql=''):
     :return:
     """
     cur = conn.cursor()
-    sql = f"SELECT id FROM mols WHERE iteration = '{iteration - 1}' AND mol_block IS NOT NULL"  # TODO: use docking_score instead of mol_block
+    sql = f"SELECT id FROM mols WHERE iteration = '{iteration}' AND mol_block IS NOT NULL"  # TODO: use docking_score instead of mol_block
     sql += add_sql
     res = cur.execute(sql)
     return [i[0] for i in res]
