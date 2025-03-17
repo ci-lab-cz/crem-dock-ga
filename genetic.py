@@ -15,9 +15,10 @@ from multiprocessing import Pool
 from operator import attrgetter
 
 import numpy as np
-from crem.crem import mutate_mol
+from crem.crem import mutate_mol as crem_mutate_mol
 from easydock import database as eadb
 from easydock.run_dock import get_supplied_args, docking
+from easydock.gnina_dock import __parse_config as easydock_parse_config
 from rdkit import Chem
 from rdkit import RDLogger
 from rdkit.Chem import AllChem
@@ -29,8 +30,7 @@ import get_atom_contribution
 import molecules
 import user_protected_atoms
 from arg_types import cpu_type, filepath_type
-
-# RDLogger.DisableLog('rdApp.*')
+import crossover
 
 # from scipy.optimize import curve_fit
 
@@ -45,8 +45,6 @@ class DB_access:
         self.prefix = prefix
         self.out_dbname = out_dbname
         self.conn = None
-
-        # self.genetic_algorithm = genetic_algorithm
 
     def open_db(self):
         self.conn = sqlite3.connect(self.out_dbname)
@@ -69,7 +67,7 @@ class DB_access:
 
         for n_population, smi_ids in res:
             smi_ids = smi_ids.split(',')
-            mols = self.get_mol_from_db(id_list=smi_ids, id_term='smi')
+            mols = self.get_mol_from_smidb(id_list=smi_ids, id_term='smi')
             # to proceed with duplicates
             mols_smi_dict = {mol.GetProp('__smi'): mol for mol in mols}
             chromosomes = [mols_smi_dict[smi] for smi in smi_ids if smi in
