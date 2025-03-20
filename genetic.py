@@ -1206,10 +1206,10 @@ class GeneticAlgorithm(object):
                     mol.SetProp('_protected_contrib_atoms', str(protected_contrib_atoms))
 
     def rank_populations(self):
-        """Sort the replicas_populations by fitness according to the order defined by
+        """Return the sorted current_replicas_populations by fitness according to the order defined by
         maximise_fitness.
         """
-        self.current_replicas_populations.sort(key=attrgetter('fitness'),
+        return sorted(self.current_replicas_populations, key=attrgetter('fitness'),
                                                reverse=self.dynamic_fitness.maximise_fitness)
 
     def insert_random_starting_structures_to_db(self):
@@ -1544,7 +1544,6 @@ class GeneticAlgorithm(object):
 
     def __create_first_generation(self, max_attempt=30, restart=False, **kwargs):
         """Create the first replicas_populations, calculate the replicas_populations's fitness and
-        rank the replicas_populations by fitness according to the order specified.
         """
 
         self.insert_random_starting_structures_to_db()
@@ -1581,7 +1580,6 @@ class GeneticAlgorithm(object):
 
     def create_next_generation(self, **kwargs):
         """Create subsequent populations, calculate the replicas_populations fitness and
-        rank the replicas_populations by fitness in the order specified.
         """
         self.__create_new_population(**kwargs)
         logging.info(f'create_new_population iteration: {self.n_iteration}')
