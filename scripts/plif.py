@@ -3,7 +3,7 @@ import argparse
 import pandas as pd
 import prolif as plf
 from functools import partial
-from itertools import islice
+from itertools import islice, chain
 from multiprocessing import Pool
 from rdkit import Chem, DataStructs
 from arg_types import filepath_type, cpu_type
@@ -125,6 +125,38 @@ def calc_plif_mp(protein_fname, ligand_fname, sanitize_protein, ncpu=1):
         p.close()
         p.join()
     return df
+
+def get_hbdonor_ligand_atom_idx(mol, plif_protein_fname, sanitize_protein):
+    plf_prot = plf.Molecule(Chem.MolFromPDBFile(plif_protein_fname, removeHs=False, sanitize=sanitize_protein))
+    # fp = plf.Fingerprint(['Hydrophobic', 'HBDonor', 'HBAcceptor', 'Anionic', 'Cationic', 'CationPi', 'PiCation',
+    #                       'FaceToFace', 'EdgeToFace', 'MetalAcceptor'])
+    fp = plf.Fingerprint(['HBDonor'], vicinity_cutoff=6)
+    ifp = fp.generate(plf.Molecule.from_rdkit(mol), plf_prot, metadata=True)
+    ligand_atom_idxs = set(chain.from_iterable([j['indices']['ligand'] for i in ifp.values() for j in i['HBDonor']]))
+
+    return ligand_atom_idxs
+
+
+# def calc_hbdonor_plif_mp(plif_protein_fname, mols, sanitize_protein=True, ncpu=1):
+#     """
+#
+#     :param plif_protein_fname:
+#     :param mols:
+#     :param sanitize_protein:
+#     :param ncpu:
+#     :return:
+#     """
+#     p = Pool(ncpu)
+#     # chunks = chunk(mols, ncpu)
+#     res = {}
+#     try:
+#         for name, ligand_idxs in p.imap(partial(get_hdonor_ligand_atom_idx, plif_protein_fname=plif_protein_fname, sanitize_protein=sanitize_protein), mols):
+#             res[name] = ligand_idxs
+#     finally:
+#         p.close()
+#         p.join()
+#
+#     return res
 
 
 def main():

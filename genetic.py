@@ -424,7 +424,8 @@ class Mutation:
                                                                                                      population.n,
                                                                                                      random_object=random_object)
 
-        new_replicas_population_crossover, prepared_data_to_db_list_crossover, smi_uniq_pool_per_population_crossover, failed_mutations = self.__mutate_replicas_population(
+        (new_replicas_population_crossover, prepared_data_to_db_list_crossover,
+         smi_uniq_pool_per_population_crossover, failed_mutations) = self.__mutate_replicas_population(
             replicas_populations=replicas_populations,
             smi_uniq_pool_per_population=smi_uniq_pool_per_population,
             n_iteration=n_iteration,
@@ -440,7 +441,8 @@ class Mutation:
                 new_replicas_population_crossover[n_population].idx_to_mutate.append((n_population, mol_idx))
 
 
-        new_replicas_population, prepared_data_to_db_list_mutation, smi_uniq_pool_per_population, _ = self.__mutate_replicas_population(
+        (new_replicas_population, prepared_data_to_db_list_mutation,
+         smi_uniq_pool_per_population, _) = self.__mutate_replicas_population(
             replicas_populations=new_replicas_population_crossover,
             smi_uniq_pool_per_population=smi_uniq_pool_per_population_crossover,
             n_iteration=n_iteration,
@@ -468,14 +470,18 @@ class Mutation:
             n_iteration=n_iteration)
         logging.debug(f'Data after crossover: {prepared_data_to_db_list_crossover}')
 
-        prepared_data_to_db_list, self.n_mol = self.db_access.check_insert_data_for_duplicates_in_db(
+        prepared_data_to_db_list_new, self.n_mol = self.db_access.check_insert_data_for_duplicates_in_db(
             prepared_data_to_db_list,
             n_mol=self.n_mol,
             n_iteration=n_iteration)
 
+        # logging.debug(f'insert new crossover data to db: {len(prepared_data_to_db_list_crossover_new)}')
+        # logging.debug(f'insert new mutation data to db: {len(prepared_data_to_db_list_new)-len(prepared_data_to_db_list_crossover_new)}')
+        logging.debug(f'insert new data to db: {len(prepared_data_to_db_list_new)}')
+
         cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'protected_user_canon_ids',
                 'protected_fragment']
-        eadb.insert_db(self.db_access.out_dbname, data=prepared_data_to_db_list, cols=cols)
+        eadb.insert_db(self.db_access.out_dbname, data=prepared_data_to_db_list_new, cols=cols)
 
         logging.debug(f'fill new_replicas_population iteration finished:{n_iteration}')
 
@@ -603,11 +609,11 @@ class Mutation:
 
                 diff = round(float(terms[mutation.GetProp('_Name')]) - float(terms[mutated_member.GetProp('_Name')]), 3)
                 if diff > 0 or random_object.random() < np.exp(10 * diff):
-                    # if verbose:
-                    #     logging.debug(f'Accepted mutation activation value:\n. '
-                    #                   f'diff={diff}. from {terms[mutated_member.GetProp("_Name")]} to {terms[mutation.GetProp("_Name")]} '
-                    #                   f'from {mutated_member.GetProp("_Name")} to {mutation.GetProp("_Name")} '
-                    #                   f' {mutated_member} and {mutation_original}')
+                    if verbose:
+                        logging.debug(f'Accepted mutation activation value:\n. '
+                                      f'diff={diff}. from {terms[mutated_member.GetProp("_Name")]} to {terms[mutation.GetProp("_Name")]} '
+                                      f'from {mutated_member.GetProp("_Name")} to {mutation.GetProp("_Name")} '
+                                      f' {mutated_member} and {mutation_original}')
 
                     # mutation.SetDoubleProp('_mol_fitness, float(self.__get_terms_for_smi(smi_list=[mutation.GetProp('__smi')],
                     #                                                       terms=['mol_fitness'])[0][0]))
@@ -619,12 +625,13 @@ class Mutation:
                                   f'diff={diff}. from {terms[mutated_member.GetProp("_Name")]} to {terms[mutation.GetProp("_Name")]}')
 
 
-    def calculate_atom_contribution(self, population_replicas, ncpu, config, dock_scoring):
+    def calculate_and_add_to_db_atom_contribution(self, population_replicas, ncpu, config, plif_protein_fname, dock_scoring):
         """
 
         :param population_replicas:
         :param ncpu:
         :param config:
+        :param plif_protein_fname:
         :param dock_scoring: gnina or vina
         :return:
         """
@@ -633,7 +640,7 @@ class Mutation:
         cur = self.db_access.conn.cursor()
         # TODO should we use atom contribution if mol_fitness is 0?
         smiles = list(chain.from_iterable(cur.execute(
-            f"SELECT smi FROM mols WHERE pdb_block IS NOT NULL  AND mol_fitness > 0  AND pdbqt_contribution IS NULL  AND smi IN ({','.join('?' * len(population_replicas_smiles))})",
+            f"SELECT smi FROM mols WHERE pdb_block IS NOT NULL  AND mol_fitness > 0  AND pdbqt_contribution IS NULL AND smi IN ({','.join('?' * len(population_replicas_smiles))})",
             population_replicas_smiles)))
 
         pdbqt_terms_list = self.db_access.get_terms_for_smi(smiles,
@@ -642,17 +649,19 @@ class Mutation:
         self.db_access.close_db()
         p = Pool(ncpu)
 
-        pdbqt_contribution_list = []
-        for res in p.map(partial(get_atom_contribution.mp_masking, config=config, scoring=dock_scoring),
+        pdbqt_contribution_res_list = []
+        for res in p.map(partial(get_atom_contribution.mp_masking, config=config, scoring=dock_scoring,
+                                 plif_protein_fname=plif_protein_fname),
                          pdbqt_terms_list):
-            pdbqt_contribution_list.append(res)
+            pdbqt_contribution_res_list.append(res)
 
         p.close()
         p.join()
 
         self.db_access.open_db()
         logging.debug('start updating pdbqt contribution to db')
-        database.update_pdbqt_contribution_db(self.db_access.conn, pdbqt_contribution_list)
+        database.update_pdbqt_contribution_db(self.db_access.conn,
+                                              pdbqt_contribution_list=pdbqt_contribution_res_list)
         logging.debug('finish updating pdbqt contribution to db')
 
 
@@ -687,9 +696,12 @@ class Mutation:
                 chain.from_iterable([chromosome.idx_to_crossover for chromosome in replicas_populations]))
 
         logging.debug(f'Iteration: {n_iteration}. '
-                      f'Start {mode} of {len(all_mol_idxs_to_mutate)} chromosomes. '
-                      f'mutation_rate = {self.mutation_rate} '
+                      f'Start {mode} of {len(all_mol_idxs_to_mutate)} molecules '
+                      f'fragment_db: {fragment_db} ' 
+                      f'mutation_rate: {self.mutation_rate} '
+                      f'kwargs: {kwargs} '
                       f'idxs: {all_mol_idxs_to_mutate}')
+
         # max_size = kwargs['max_size']
         n = 0
         batch_size = 50
@@ -804,6 +816,8 @@ class Mutation:
         :return:
         """
 
+        Chem.SanitizeMol(mol_to_mutate_withHs)
+
         protected_ids = set()
 
         # mol_to_mutate_withHs = Chem.AddHs(mol_to_mutate_withHs)
@@ -845,11 +859,9 @@ class Mutation:
         if 'min_inc' in kwargs:
             kwargs.pop('min_inc')
 
-        # atom contribution from get_atom_contribution module
-        atom_contribution_list = []
         protected_contribution_ids = []
-        if mol_to_mutate_withHs.HasProp('_atom_contribution'):
-            protected_contribution_ids, atom_contribution_list = get_atom_contribution.get_atom_ids_to_protect(mol_to_mutate_withHs)
+        if mol_to_mutate_withHs.HasProp('_protected_contrib_atoms'):
+            protected_contribution_ids = eval(mol_to_mutate_withHs.GetProp('_protected_contrib_atoms'))
 
         protected_ids.update(_protected_user_ids, protected_contribution_ids)
 
@@ -874,7 +886,7 @@ class Mutation:
                       f'kwargs: {kwargs} '
                       f'protected_user_ids: {_protected_user_ids} '
                       f'protected_ids: {protected_ids} '
-                     # f'atom_contribution_list: {atom_contribution_list} '
+                     # f'atom_contrib_list: {atom_contrib_list} '
                      #  f'sample_func: {sample_func}'
                       )
 
@@ -1041,7 +1053,7 @@ class GeneticAlgorithm(object):
 
         self.protonation = protonation
         self.plif_list = plif_list
-        self.protein_h = protein_h
+        self.plif_protein_fname = protein_h
         self.plif_cutoff = plif_cutoff
 
         self.ncpu = ncpu
@@ -1110,7 +1122,7 @@ class GeneticAlgorithm(object):
 
         database.update_db(self.db_access.conn,
                            mol_ids=molids,
-                           plif_ref=self.plif_list, plif_protein_fname=self.protein_h,
+                           plif_ref=self.plif_list, plif_protein_fname=self.plif_protein_fname,
                            ncpu=self.ncpu)
         logging.debug(f'iteration {self.n_iteration}, DB was updated, rmsd and plif were calculted')
 
@@ -1173,15 +1185,22 @@ class GeneticAlgorithm(object):
         atom_contributions_dict = dict(self.db_access.get_terms_for_smi(
             [mol.GetProp('__smi')
              for population in self.current_replicas_populations for mol in population.chromosomes
-             if not mol.HasProp('_atom_contribution') and mol.GetDoubleProp('_mol_fitness')>0],
+             if (not mol.HasProp('_protected_contrib_atoms') or not mol.HasProp('_atom_contribution')) and mol.GetDoubleProp('_mol_fitness')>0],
             terms=['smi', 'atom_contribution_map']))
 
         for population in self.current_replicas_populations:
             for mol in population.chromosomes:
-                if not mol.HasProp('_atom_contribution') and mol.GetDoubleProp('_mol_fitness')>0:
+                if ((not mol.HasProp('_protected_contrib_atoms') or not mol.HasProp('_atom_contribution'))
+                        and mol.GetDoubleProp('_mol_fitness') > 0):
                     mol.SetProp('_atom_contribution', atom_contributions_dict[mol.GetProp('__smi')])
 
-    def rank_population(self):
+                    atom_contributions_list = eval(atom_contributions_dict[mol.GetProp('__smi')])
+                    protected_contrib_atoms = get_atom_contribution.get_protected_contrib_atom_ids(
+                                                                        mol=mol,atom_contrib_list=atom_contributions_list,
+                                                                        scoring=self.dynamic_fitness.dock_scoring)
+                    mol.SetProp('_protected_contrib_atoms', str(protected_contrib_atoms))
+
+    def rank_populations(self):
         """Sort the replicas_populations by fitness according to the order defined by
         maximise_fitness.
         """
@@ -1516,19 +1535,7 @@ class GeneticAlgorithm(object):
                                       random_object=self.random,
                                       ev_term='mol_fitness',
                                       verbose=self.verbose)
-
         logging.debug(f'accept mutation iteration finished:{self.n_iteration}')
-        self.db_access.log_last_iteration_to_db(self.current_replicas_populations)
-
-        logging.debug('Start calculation of atom contribution')
-        self.mutation.calculate_atom_contribution(population_replicas=self.current_replicas_populations,
-                                                  ncpu=self.ncpu, config=self.config,
-                                                  dock_scoring=self.dynamic_fitness.dock_scoring)
-        logging.debug('End calculation of atom contribution')
-
-        logging.debug('Start assignation of atom contribution')
-        self.assign_atom_contribution()
-        logging.debug('End assignation of atom contribution')
 
     def __create_first_generation(self, max_attempt=30, restart=False, **kwargs):
         """Create the first replicas_populations, calculate the replicas_populations's fitness and
@@ -1549,20 +1556,21 @@ class GeneticAlgorithm(object):
 
         self.db_access.log_last_iteration_to_db(self.current_replicas_populations)
 
-        self.mutation.calculate_atom_contribution(population_replicas=self.current_replicas_populations,
-                                                  ncpu=self.ncpu, config=self.config,
-                                                  dock_scoring=self.dynamic_fitness.dock_scoring)
+        self.mutation.calculate_and_add_to_db_atom_contribution(population_replicas=self.current_replicas_populations,
+                                                                ncpu=self.ncpu, config=self.config,
+                                                                plif_protein_fname=self.plif_protein_fname,
+                                                                dock_scoring=self.dynamic_fitness.dock_scoring)
         self.assign_atom_contribution()
 
         self.n_iteration = 1
         self.calculate_chromosome_fitness()
         self.calculate_population_fitness()
-        self.rank_population()
 
         crossover.create_or_update_crossover_db(self.mols_from_last_generation(),
                                                 out_fname=self.crossover_db,
                                                 radius=kwargs['radius'],
                                                 ncpu=self.ncpu)
+        # self.rank_populations()
 
         logging.info('Finish initial iteration.')
 
@@ -1572,8 +1580,22 @@ class GeneticAlgorithm(object):
         """
         self.__create_new_population(**kwargs)
         logging.info(f'create_new_population iteration: {self.n_iteration}')
+        self.db_access.log_last_iteration_to_db(self.current_replicas_populations)
+
+        logging.debug('Start calculation of atom contribution')
+        self.mutation.calculate_and_add_to_db_atom_contribution(population_replicas=self.current_replicas_populations,
+                                                                ncpu=self.ncpu, config=self.config,
+                                                                plif_protein_fname=self.plif_protein_fname,
+                                                                dock_scoring=self.dynamic_fitness.dock_scoring)
+        logging.debug('End calculation of atom contribution')
+
+        logging.debug('Start assignation of atom contribution')
+        self.assign_atom_contribution()
+        logging.debug('End assignation of atom contribution')
+
         self.calculate_population_fitness()
-        self.rank_population()
+        # self.rank_populations()
+
 
         crossover.create_or_update_crossover_db(self.mols_from_last_generation(),
                                                 out_fname=self.crossover_db,
@@ -1594,7 +1616,13 @@ class GeneticAlgorithm(object):
 
         self.calculate_chromosome_fitness()
         self.calculate_population_fitness()
-        self.rank_population()
+
+        self.mutation.calculate_and_add_to_db_atom_contribution(population_replicas=self.current_replicas_populations,
+                                                                ncpu=self.ncpu, config=self.config,
+                                                                plif_protein_fname=self.plif_protein_fname,
+                                                                dock_scoring=self.dynamic_fitness.dock_scoring)
+        self.assign_atom_contribution()
+        # self.rank_populations()
 
     def run(self, **kwargs):
         """

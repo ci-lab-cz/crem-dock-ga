@@ -18,10 +18,10 @@ from easydock import preparation_for_docking, read_input
 from easydock import gnina_dock, vina_dock
 
 import user_protected_atoms
+from scripts.plif import get_hbdonor_ligand_atom_idx
 
 from multiprocessing import Pool
 
-from functools import partial
 
 
 def rescore_gnina(config, mol=None, ligand_pdbqt_string=None):
@@ -99,7 +99,7 @@ def mask_atom_by_atom(ligand_pdbqt):
     '''
 
     :param ligand_pdbqt:
-    :return: generator of pdbqt strings for each masked atom
+    :return: generator of pdbqt file string for each masked atom
     '''
 
     ligand_pdbqt_lines = ligand_pdbqt.split('\n')
@@ -120,18 +120,19 @@ def mask_atom_by_atom(ligand_pdbqt):
             yield tmp_mol, (atom_id, atom_name, atom_type)
 
 
-def mp_masking(pdbqt_terms_tuple, config, scoring):
+def mp_masking(pdbqt_terms_tuple, config, plif_protein_fname, scoring):
     """
 
     :param pdbqt_terms_tuple: (mol_id, pdbqt_block, docking_score)
     :param config: docking config file
+    :param plif_protein_fname:
     :param scoring: gnina, smina or vina
     :return:
     """
-    res = masking(*pdbqt_terms_tuple, config=config, scoring=scoring.lower())
+    res = masking(*pdbqt_terms_tuple, config=config, plif_protein_fname=plif_protein_fname, scoring=scoring.lower())
     return res
 
-def masking(mol_id, pdbqt_block, smi, docking_score_initial, config, scoring):
+def masking(mol_id, pdbqt_block, smi, docking_score_initial, config, plif_protein_fname, scoring):
     """
 
     :param mol_id:
@@ -139,6 +140,7 @@ def masking(mol_id, pdbqt_block, smi, docking_score_initial, config, scoring):
     :param smi:
     :param docking_score_initial:
     :param config:
+    :param plif_protein_fname: pdb of protein with Hs for plifs calculation
     :param scoring: gnina, smina, vina
     :return:
     """
@@ -159,11 +161,16 @@ def masking(mol_id, pdbqt_block, smi, docking_score_initial, config, scoring):
 
     pdbqt_bfactor = get_pdbqt_bfactor(pdbqt_block, atom_contributions_dict)
 
-    mol_atom_contributions_idx_list = get_mol_pdbqt_match(smi=smi,
-                        pdbqt_block=pdbqt_block,
-                        pdbqt_atom_contributions_dict=atom_contributions_dict)
+    mol_atom_contributions_idx_list = get_mol_contrib_list(smi=smi,
+                                                           pdbqt_block=pdbqt_block,
+                                                           pdbqt_atom_contributions_dict=atom_contributions_dict,
+                                                           plif_protein_fname=plif_protein_fname)
 
-    return mol_id, pdbqt_bfactor, mol_atom_contributions_idx_list
+    protected_atoms = get_protected_contrib_atom_ids(mol=Chem.AddHs(Chem.MolFromSmiles(smi)),
+                                   atom_contrib_list=mol_atom_contributions_idx_list, scoring=scoring, smi=smi)
+
+
+    return mol_id, pdbqt_bfactor, mol_atom_contributions_idx_list, protected_atoms
 
 
 def get_pdbqt_bfactor(ligand_pdbqt_block, ligand_atom_weights):
@@ -187,81 +194,92 @@ def get_pdbqt_bfactor(ligand_pdbqt_block, ligand_atom_weights):
     new_pdb_string = '\n'.join(new_pdb)
     return new_pdb_string
 
-# mol or mol block instead of smiles
-def get_mol_pdbqt_match(smi, pdbqt_block, pdbqt_atom_contributions_dict):
+# TODO mol or mol block instead of smiles
+def get_mol_contrib_list(smi, pdbqt_block, pdbqt_atom_contributions_dict, plif_protein_fname):
     """
 
     :param smi:
     :param pdbqt_block:
     :param pdbqt_atom_contributions_dict:
-    :return: [(mol_idx, canon_idx, atom_symbol, pdbqt_atom_contributions)), ]
+    :param plif_protein_fname:
+    :return: [(mol_atom_idx, canon_idx, atom_symbol, pdbqt_atom_contributions, True/False if atom_id is a HBDonor - to protect important Hs)), ]
     """
+    def get_mol_and_pdbqt_match(_smi, _pdbqt_block):
+        ref_mol =  Chem.AddHs(Chem.MolFromSmiles(_smi))
+        # use meeko
+        mol_pdbqt = Chem.MolFromPDBBlock(
+            '\n'.join([i[:66] for i in _pdbqt_block.split('ENDMDL')[0].split('\n') if not i.startswith('MODEL')]),
+            removeHs=False)
+
+        template_mol_ = Chem.Mol(ref_mol)
+        template_mol_ = Chem.RemoveHs(template_mol_)
+        template_mol_ = Chem.AddHs(template_mol_, explicitOnly=False,
+                                   onlyOnAtoms=[a.GetIdx() for a in template_mol_.GetAtoms() if
+                                                a.GetAtomicNum() != 6])
+
+        mol = AllChem.AssignBondOrdersFromTemplate(template_mol_, mol_pdbqt)
+        Chem.SanitizeMol(mol)
+        Chem.AssignStereochemistry(mol, cleanIt=True, force=True, flagPossibleStereoCenters=True)
+        mol_match = ref_mol.GetSubstructMatches(mol)
+
+        assert len(mol_match) == 1
+        assert len(mol_match[0]) == len(pdbqt_atom_contributions_dict.keys())
+
+        return mol, ref_mol, mol_match
+
 
     mol_atom_contributions_list = []
 
-    ref_mol = Chem.MolFromSmiles(smi)
-    ref_mol = Chem.AddHs(ref_mol)
+    pdbqt_mol, ref_mol, mol_match = get_mol_and_pdbqt_match(_smi=smi, _pdbqt_block=pdbqt_block)
 
-    # use meeko
+    hbdonor_ligand_pdbqt_idxs = get_hbdonor_ligand_atom_idx(mol=pdbqt_mol, plif_protein_fname=plif_protein_fname, sanitize_protein=True)
+    # ncpu=1)
+    for pdbqt_atom_idx, mol_atom_idx in enumerate(mol_match[0], 1): # start from 1 to align pdbqt format numeration
+        canon_idx = user_protected_atoms.get_canon_for_atom_idx(ref_mol, [mol_atom_idx])[0]
+        user_protected_atoms.check_canon_atomidx(mol=ref_mol, atom_id=mol_atom_idx, canon_idx=canon_idx)
 
-    mol_pdbqt = Chem.MolFromPDBBlock('\n'.join([i[:66] for i in pdbqt_block.split('ENDMDL')[0].split('\n') if not i.startswith('MODEL')]),
-                                     removeHs=False)
-
-    template_mol_ = Chem.Mol(ref_mol)
-    template_mol_ = Chem.RemoveHs(template_mol_)
-    template_mol_ = Chem.AddHs(template_mol_, explicitOnly=False,
-                               onlyOnAtoms=[a.GetIdx() for a in template_mol_.GetAtoms() if
-                                            a.GetAtomicNum() != 6])
-
-    mol = AllChem.AssignBondOrdersFromTemplate(template_mol_, mol_pdbqt)
-    Chem.SanitizeMol(mol)
-    Chem.AssignStereochemistry(mol, cleanIt=True, force=True, flagPossibleStereoCenters=True)
-
-    mol_match = ref_mol.GetSubstructMatches(mol)
-
-    assert len(mol_match) == 1
-    assert len(mol_match[0]) == len(pdbqt_atom_contributions_dict.keys())
-
-    for pdbqt_idx, mol_idx in enumerate(mol_match[0], 1):
-        canon_idx = user_protected_atoms.get_canon_for_atom_idx(ref_mol, [mol_idx])[0]
-        try:
-            assert mol_idx == user_protected_atoms.get_atom_idxs_for_canon(ref_mol, [canon_idx])[0]
-        except Exception as e:
-            logging.exception(f' {e} {mol_idx} {user_protected_atoms.get_atom_idxs_for_canon(ref_mol, [canon_idx])[0]}')
-            exit()
         mol_atom_contributions_list.append(
-            (mol_idx, canon_idx, ref_mol.GetAtomWithIdx(mol_idx).GetSymbol(), pdbqt_atom_contributions_dict[pdbqt_idx]))
+            (mol_atom_idx, canon_idx, ref_mol.GetAtomWithIdx(mol_atom_idx).GetSymbol(),
+             pdbqt_atom_contributions_dict[pdbqt_atom_idx], pdbqt_atom_idx-1 in hbdonor_ligand_pdbqt_idxs)) # -1 to align rdkit and pdbqt indexing
 
     mol_atom_contributions_list = sorted(mol_atom_contributions_list, key=lambda x: x[3], reverse=True)
-
     return mol_atom_contributions_list
 
-def get_atom_ids_to_protect(mol):
-    atom_contribution_list = []
+
+def get_protected_contrib_atom_ids(mol, atom_contrib_list, scoring, smi=None):
+    """
+
+    :param mol:
+    :param atom_contrib_list:
+    :param scoring:
+    :return:
+    """
     to_protect_heavy_ids, to_protect_Hs_ids = [], []
-    if mol.HasProp('_atom_contribution'):
-        atom_contributions_prop = mol.GetProp('_atom_contribution')
-        if atom_contributions_prop:
-            atom_contribution_list = eval(mol.GetProp('_atom_contribution'))
-            for (atom_id, canon_idx, atom_name, value) in atom_contribution_list:
-                atom_id, canon_idx, value = int(atom_id), int(canon_idx), float(value)
-                try:
-                    assert atom_id == user_protected_atoms.get_atom_idxs_for_canon(mol, [canon_idx])[0]
-                except Exception as e:
-                    logging.exception(
-                        f' {e} Atom contribution id:{atom_id} does '
-                        f'not equal to saved canon id:'
-                        f'{user_protected_atoms.get_atom_idxs_for_canon(mol, [canon_idx])[0]}')
-                    exit()
 
-                if atom_name == 'H' and value >= 0.01:
-                    to_protect_Hs_ids.append(atom_id)
-                if atom_name != 'H' and value >= 0.3:
-                    to_protect_heavy_ids.append(atom_id)
+    if not atom_contrib_list:
+        return []
 
-    protected_ids = to_protect_heavy_ids+to_protect_Hs_ids
+    scoring_tresholds_heavy_atom = {'vina': 0.65,
+                                    'smina': 0.65,
+                                    'gnina': 0.3}
+
+    for (atom_id, canon_idx, atom_name, value, is_hbdonor) in atom_contrib_list:
+        atom_id, canon_idx, value = int(atom_id), int(canon_idx), float(value)
+        user_protected_atoms.check_canon_atomidx(mol=mol, atom_id=atom_id, canon_idx=canon_idx)
+        if atom_name == 'H':
+            value = round(value, 2)
+            if  value < 0  and is_hbdonor:
+                smi_debug = smi if smi else mol.GetProp('__smi')
+                logging.debug(f'Negative contrib: {atom_id}, {canon_idx}, {atom_name}, {value}, {is_hbdonor} {smi_debug}')
+            if value >= 0 and is_hbdonor:
+                # logging.debug(f'{atom_id}, {canon_idx}, {atom_name}, {value}, {is_hbdonor}')
+                to_protect_Hs_ids.append(atom_id)
+        if atom_name != 'H' and value >= scoring_tresholds_heavy_atom[scoring]:
+            to_protect_heavy_ids.append(atom_id)
+
+    protected_ids = to_protect_heavy_ids + to_protect_Hs_ids
     # logging.debug(f'protected_ids: {protected_ids} '
-    #               f'atom_contribution_list: {atom_contribution_list}'
+    #               f'atom_contrib_list: {atom_contrib_list}'
     #                   )
 
-    return protected_ids, atom_contribution_list
+    return protected_ids

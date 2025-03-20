@@ -113,3 +113,12 @@ def get_protected_canon_ids(mol, prop_name='protected_crem'):
             output.append(i)
             atom_ids.append(atom.GetIdx())
     return sorted(output), atom_ids
+
+def check_canon_atomidx(mol, atom_id, canon_idx):
+    try:
+        assert atom_id == get_atom_idxs_for_canon(mol, [canon_idx])[0]
+    except Exception as e:
+        import logging
+        message =(f' {e} Atom contribution id:{atom_id} does not equal'
+                  f' to saved canon id: {get_atom_idxs_for_canon(mol, [canon_idx])[0]}')
+        raise Exception(message)
