@@ -152,6 +152,9 @@ class DB_access:
                 sys.stderr.write(f'Warning. Molecule {id_list} cannot be converted to mol object.')
                 sys.stderr.flush()
                 continue
+
+            m = Chem.AddHs(m)
+
             m.SetProp('_Name', items[0])
             m.SetProp('__smi', items[1])
             m.SetDoubleProp('__mw', float(items[3]))
@@ -163,8 +166,13 @@ class DB_access:
                 m.SetProp('protected_user_canon_ids', items[2])
             if items[6] is not None:
                 m.SetProp('_atom_contribution', items[6])
+                # atom_contributions_list = eval(items[6])
+                # protected_contrib_atoms = get_atom_contribution.get_protected_contrib_atom_ids(
+                #     mol=m, atom_contrib_list=atom_contributions_list,
+                #     scoring=dock_scoring)
+                # mol.SetProp('_protected_contrib_atoms', str(protected_contrib_atoms))
 
-            m = Chem.AddHs(m)
+
             mols.append(m)
         cur.close()
         return mols
@@ -457,18 +465,15 @@ class Mutation:
         logging.debug(f'finish mutate new replicas_populations. Time: {time.time() - s} s. '
                       f'Iteration {n_iteration}')
         # insert new data to db
-        logging.debug(f'insert new crossover data to db: {len(prepared_data_to_db_list_crossover)}')
-        logging.debug(f'insert new mutation data to db: {len(prepared_data_to_db_list_mutation)}')
-        logging.debug(f'insert new data to db: {len(prepared_data_to_db_list)}')
 
         self.db_access.open_db()
 
         # TODO cols from dict? future changes are not going to disrupt code
-        prepared_data_to_db_list_crossover, n_mol = self.db_access.check_insert_data_for_duplicates_in_db(
-            prepared_data_to_db_list_crossover,
-            n_mol=self.n_mol,
-            n_iteration=n_iteration)
-        logging.debug(f'Data after crossover: {prepared_data_to_db_list_crossover}')
+        # prepared_data_to_db_list_crossover_new, n_mol = self.db_access.check_insert_data_for_duplicates_in_db(
+        #     prepared_data_to_db_list_crossover,
+        #     n_mol=self.n_mol,
+        #     n_iteration=n_iteration)
+        # logging.debug(f'Data after crossover: {prepared_data_to_db_list_crossover_new}')
 
         prepared_data_to_db_list_new, self.n_mol = self.db_access.check_insert_data_for_duplicates_in_db(
             prepared_data_to_db_list,
