@@ -54,6 +54,31 @@ def get_major_tautomer(mol_dict):
     return data
 
 
+def get_heavy_atoms_with_all_protected_Hs(mol, protected_ids):
+    """
+    Return a list of heavy atom indices that have all bound hydrogens protected
+    """
+    protected_set = set(protected_ids)  # for fast membership tests
+    heavy_atoms_with_all_protected_h = set()
+
+    for atom in mol.GetAtoms():
+        if atom.GetAtomicNum() > 1:
+            heavy_idx = atom.GetIdx()
+            h_neighbors = [nbr for nbr in atom.GetNeighbors() if nbr.GetAtomicNum() == 1]
+
+            if h_neighbors:
+                if all(nbr.GetIdx() in protected_set for nbr in h_neighbors):
+                    heavy_atoms_with_all_protected_h.add(heavy_idx)
+    return heavy_atoms_with_all_protected_h
+
+def get_Hs_atoms_bound_to_heavy_atom(mol, heavy_idx):
+    """
+    Return a list of indices of Hs atoms that are bound to a heavy atom
+    """
+    atom = mol.GetAtomWithIdx(heavy_idx)
+    h_neighbors_idxs = [nbr.GetIdx() for nbr in atom.GetNeighbors() if nbr.GetAtomicNum() == 1]
+    return h_neighbors_idxs
+
 def neutralize_atoms(mol):
     # https://www.rdkit.org/docs/Cookbook.html#neutralizing-molecules
     pattern = Chem.MolFromSmarts("[+1!h0!$([*]~[-1,-2,-3,-4]),-1!$([*]~[+1,+2,+3,+4])]")
