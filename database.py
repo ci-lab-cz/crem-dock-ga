@@ -1,6 +1,8 @@
+import logging
 import sqlite3
 from functools import partial
 from multiprocessing import Pool
+from itertools import chain
 
 import pandas as pd
 from easydock import database as eadb
@@ -13,8 +15,8 @@ from rdkit.Chem.rdMolDescriptors import CalcTPSA
 
 from auxiliary import calc_rtb
 from molecules import get_isomers, get_rmsd
-from user_protected_atoms import get_canon_for_atom_idx, get_protected_canon_ids
 from scripts import plif
+from user_protected_atoms import get_canon_for_atom_idx, get_protected_canon_ids
 
 
 def create_db(fname, args, args_to_save):
@@ -41,9 +43,10 @@ def create_db(fname, args, args_to_save):
     cur.execute("ALTER TABLE mols ADD plif_sim REAL")
     cur.execute("ALTER TABLE mols ADD protected_user_canon_ids TEXT DEFAULT NULL")
     cur.execute("ALTER TABLE mols ADD protected_fragment TEXT DEFAULT NULL")
-    cur.execute("ALTER TABLE mols ADD protected_contrib_atom_ids TEXT DEFAULT NULL")
+    cur.execute("ALTER TABLE mols ADD protected_contrib_canon_ids TEXT DEFAULT NULL")
+    cur.execute("ALTER TABLE mols ADD protected_contrib_ele TEXT DEFAULT NULL")
     cur.execute("ALTER TABLE mols ADD pdbqt_contribution TEXT DEFAULT NULL")
-    cur.execute("ALTER TABLE mols ADD atom_contribution_map TEXT DEFAULT NULL")
+    cur.execute("ALTER TABLE mols ADD mol_atom_contribution_map TEXT DEFAULT NULL")
     conn.commit()
     conn.close()
 
@@ -53,16 +56,18 @@ def add_genetic_columns(fname):
     cur = conn.cursor()
     # cur.execute("PRAGMA journal_mode=WAL")
     cur.execute("ALTER TABLE mols ADD fcsp3_bm REAL")
-    cur.execute("ALTER TABLE mols ADD mol_fitness REAL DEFAULT NULL")
+    cur.execute("ALTER TABLE mols ADD mol_fitness REAL")
     cur.execute("""CREATE TABLE IF NOT EXISTS zgenetic_iteration
             (
               population_id INTEGER PRIMARY KEY,
               population_set TEXT
             )""")
 
+    cur.execute("ALTER TABLE setup ADD genetic_params TEXT")
+
     cur.execute("""CREATE TABLE IF NOT EXISTS zgenetic_log
                 (
-                 iteration INTEGER,
+                 iteration INTEGER PRIMARY KEY,
                  population_id INTEGER,
                  population_set TEXT,
                  population_smiset TEXT,
@@ -72,6 +77,17 @@ def add_genetic_columns(fname):
     conn.commit()
     conn.close()
 
+def save_genetic_params(fname, param):
+    conn = sqlite3.connect(fname)
+    cur = conn.cursor()
+    cur.execute("""
+        UPDATE setup SET genetic_params = ?
+    """, (param,))
+    conn.commit()
+    conn.close()
+
+
+
 def update_mutation_db(fname):
     conn = sqlite3.connect(fname)
     cur = conn.cursor()
@@ -79,6 +95,7 @@ def update_mutation_db(fname):
     cur.execute("ALTER TABLE mols ADD INTEGER")
     conn.commit()
     conn.close()
+
 
 def get_min_max_terms(conn, terms):
     cur = conn.cursor()
@@ -88,25 +105,60 @@ def get_min_max_terms(conn, terms):
 
 
 def update_mol_fitness_db(conn, fitness_list):
-    for mol_id, gene_fitness in fitness_list:
-        conn.execute(f"""UPDATE mols
+    conn.executemany(f"""UPDATE mols
                             SET
                                 mol_fitness = ?
                             WHERE
                                 id = ?
-                             """, (gene_fitness, mol_id))
+                             """, fitness_list)
     conn.commit()
 
+
+# def update_mol_iteration_log_db(conn, mol_id_list, n_iteration):
+#     # for mol_id in mol_id_list:
+#     cur = conn.cursor()
+#     cur.executemany(f"""UPDATE mols
+#                         SET
+#                             iteration_log = ?
+#                         WHERE
+#                             id = ?
+#                          """, [(n_iteration, mol_id) for mol_id in mol_id_list])
+#     conn.commit()
+
+
+# def update_mol_population_log_db(conn, fitness_list):
+#     # for mol_id, gene_fitness in fitness_list:
+#     cur = conn.cursor()
+#     conn.executemany(f"""UPDATE mols
+#                             SET
+#                                 mol_fitness = ?
+#                             WHERE
+#                                 id = ?
+#                              """, (gene_fitness, mol_id))
+#     conn.commit()
+
+
 def update_pdbqt_contribution_db(conn, pdbqt_contribution_list):
-    for mol_id, pdbqt_contribution, mol_atom_contributions_dict, protected_contrib_atoms in pdbqt_contribution_list:
-        conn.execute(f"""UPDATE mols
+    cur = conn.cursor()
+    cur.executemany(f"""UPDATE mols
                             SET
                                 pdbqt_contribution = ?,
-                                atom_contribution_map = ?,
-                                protected_contrib_atom_ids = ?
+                                mol_atom_contribution_map = ?,
+                                protected_contrib_canon_ids = ?,
+                                protected_contrib_ele = ?
                             WHERE
                                 id = ?
-                             """, (pdbqt_contribution, str(mol_atom_contributions_dict), str(protected_contrib_atoms), mol_id))
+                             """, pdbqt_contribution_list)
+    # for mol_id, pdbqt_contribution, mol_atom_contributions_dict, protected_smi_atom_canon_ids, protected_smi_ele_list in pdbqt_contribution_list:
+    #     conn.execute(f"""UPDATE mols
+    #                         SET
+    #                             pdbqt_contribution = ?,
+    #                             mol_atom_contribution_map = ?,
+    #                             protected_contrib_canon_ids = ?,
+    #                             protected_contrib_ele = ?
+    #                         WHERE
+    #                             id = ?
+    #                          """, (pdbqt_contribution, str(mol_atom_contributions_dict), str(protected_smi_atom_canon_ids), str(protected_smi_ele_list), mol_id))
     conn.commit()
 
 
@@ -160,15 +212,26 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                              mol_logp,
                              mol_qed,
                              mol_tpsa,
-                             Chem.MolToMolBlock(mol),
+                             Chem.MolToMolBlock(mol),  # source_mol_block
+                             # Chem.MolToMolBlock(mol), #source_mol_block
                              protected_user_canon_ids,
                              protected_fragment_smiles))
-        cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'mol_block', 'protected_user_canon_ids', 'protected_fragment']
+        cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'source_mol_block',
+                'protected_user_canon_ids', 'protected_fragment']
     else:
         raise ValueError('input file with fragments has unrecognizable extension. '
                          'Only SMI, SMILES and SDF are allowed.')
     eadb.insert_db(db_fname, data=data, cols=cols)
     return make_docking
+
+
+def calculate_rmsd(mol, parent_mol):
+    if mol is None or parent_mol is None:
+        return
+
+    mol_id = mol.GetProp('_Name')
+    rms = get_rmsd(mol, parent_mol)
+    return rms, mol_id
 
 
 def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1):
@@ -189,52 +252,55 @@ def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1
         else:
             add_sql = " AND rmsd IS NULL"
         mol_ids = get_docked_mol_ids(conn, iteration, add_sql=add_sql)
+
     mols = get_mols(conn, mol_ids)
+    if len(mols) == 0:
+        logging.debug(f'No mols to update rmsd: {mol_ids}')
+        return
     # parent_ids and parent_mols can be empty if all compounds do not have parents
     parent_ids = dict(eadb.select_from_db(cur,
-                                     "SELECT id, parent_id FROM mols WHERE id IN (?) AND parent_id IS NOT NULL",
-                                     mol_ids))
+                                          "SELECT id, parent_id FROM mols WHERE id IN (?) AND parent_id IS NOT NULL",
+                                          mol_ids))
     uniq_parent_ids = list(set(parent_ids.values()))
     parent_mols = get_mols(conn, uniq_parent_ids)
     parent_mols = {m.GetProp('_Name'): m for m in parent_mols}
 
-    # update rmsd
-    for mol in mols:
-        rms = None
-        mol_id = mol.GetProp('_Name')
-        try:
-            parent_mol = parent_mols[parent_ids[mol_id]]
-            rms = get_rmsd(mol, parent_mol)
-        except KeyError:  # missing parent mol
-            continue
+    rmsd_values = []
+    with Pool(min(len(mols), ncpu*10)) as p:
+        for rms_res in p.starmap(calculate_rmsd,
+                                 [(m, parent_mols.get(parent_ids.get(m.GetProp('_Name'), None), None)) for m in mols]):
+            if rms_res:
+                rmsd_values.append(rms_res)
 
-        cur.execute("""UPDATE mols
-                           SET 
-                               rmsd = ? 
-                           WHERE
-                               id = ?
-                        """, (rms, mol_id))
+    cur.executemany("""UPDATE mols
+                       SET 
+                           rmsd = ? 
+                       WHERE
+                           id = ?
+                        """, rmsd_values)
+
     conn.commit()
 
     # update plif
     if plif_ref is not None:
-        pool = Pool(ncpu)
-        try:
-            ref_df = pd.DataFrame(data={item: True for item in plif_ref}, index=['reference'])
-            for mol_id, sim in pool.imap_unordered(partial(plif.plif_similarity,
-                                                           plif_protein_fname=plif_protein_fname,
-                                                           plif_ref_df=ref_df),
-                                                   mols):
-                cur.execute(f"""UPDATE mols
-                                   SET 
-                                       plif_sim = ? 
-                                   WHERE
-                                       id = ?
-                                """, (sim, mol_id))
-            conn.commit()
-        finally:
-            pool.close()
-            pool.join()
+        plif_sim_list = []
+        with Pool(ncpu) as pool:
+            try:
+                ref_df = pd.DataFrame(data={item: True for item in plif_ref}, index=['reference'])
+                for mol_id, sim in pool.imap_unordered(partial(plif.plif_similarity,
+                                                               plif_protein_fname=plif_protein_fname,
+                                                               plif_ref_df=ref_df), mols):
+                    plif_sim_list.append((sim, mol_id))
+            finally:
+                pass
+
+        cur.executemany(f"""UPDATE mols
+                           SET 
+                               plif_sim = ? 
+                           WHERE
+                               id = ?
+                        """, plif_sim_list)
+        conn.commit()
 
 
 def calc_properties(mol):
@@ -283,20 +349,20 @@ def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_log
     return data
 
 
-def get_docked_mol_data(conn, iteration):
-    """
-    Returns mol_ids, RMSD for molecules which where docked at the given iteration and conversion
-    to mol block was successful
-    :param conn:
-    :param iteration:
-    :return: DataFrame with columns RMSD and mol_id as index
-    """
-    cur = conn.cursor()
-    res = tuple(cur.execute(f"SELECT id, rmsd, plif_sim "
-                            f"FROM mols "
-                            f"WHERE iteration = '{iteration - 1}' AND mol_block IS NOT NULL"))
-    df = pd.DataFrame(res, columns=['id', 'rmsd', 'plif_sim']).set_index('id')
-    return df
+# def get_docked_mol_data(conn, iteration):
+#     """
+#     Returns mol_ids, RMSD for molecules which where docked at the given iteration and conversion
+#     to mol block was successful
+#     :param conn:
+#     :param iteration:
+#     :return: DataFrame with columns RMSD and mol_id as index
+#     """
+#     cur = conn.cursor()
+#     res = tuple(cur.execute(f"SELECT id, rmsd, plif_sim "
+#                             f"FROM mols "
+#                             f"WHERE iteration = '{iteration - 1}' AND mol_block IS NOT NULL"))
+#     df = pd.DataFrame(res, columns=['id', 'rmsd', 'plif_sim']).set_index('id')
+#     return df
 
 
 def get_docked_mol_ids(conn, iteration, add_sql=''):
@@ -383,3 +449,192 @@ def check_any_molblock_isnull(dbname):
         return False
     else:
         return True
+
+
+# GenCrem
+
+def restore_populations_fromdb(conn):
+    """
+
+    :return:
+    """
+    cur = conn.cursor()
+
+    res = list(cur.execute("SELECT * FROM zgenetic_iteration"))
+
+    current_replicas_populations = []
+    smi_uniq_pool_per_population = {}
+
+    all_generated_smi = chain.from_iterable(cur.execute("SELECT smi FROM mols"))
+
+    from gencrem import Population
+
+    for n_population, smi_ids in res:
+        smi_ids = smi_ids.split(',')
+        mols = get_mol_from_db(conn=conn, id_list=smi_ids, id_term='smi')
+        # to proceed with duplicates
+        mols_smi_dict = {mol.GetProp('__smi'): mol for mol in mols}
+        chromosomes = [mols_smi_dict[smi] for smi in smi_ids if smi in
+                       mols_smi_dict.keys()]
+        population = Population(chromosomes, n=n_population)
+        current_replicas_populations.append(population)
+
+        smi_uniq_pool_per_population[n_population] = set(all_generated_smi)
+
+    n_mol = len(list(cur.execute("SELECT id FROM mols WHERE parent_id IS NOT NULL")))
+
+    return current_replicas_populations, smi_uniq_pool_per_population, n_mol
+
+
+def insert_random_starting_structures_to_db(conn, fname, out_dbname, prefix):
+    """
+
+    :param conn:
+    :param fname: input file
+    :param out_dbname: output file
+    :param prefix:
+    :return:
+    """
+
+    make_docking = insert_starting_structures_to_db(fname, out_dbname, prefix)
+
+    # set rmsd as 0 for fitness function
+    cur = conn.cursor()
+    cur.execute(f"""UPDATE mols
+                             SET 
+                                 rmsd = 0
+                             WHERE
+                                 parent_id is NULL
+                          """)
+    cur.close()
+    conn.commit()
+    return make_docking
+
+
+def log_last_iteration_to_db(conn, current_replicas_populations):
+    """
+    save logging info (population id, population smi set) to output db
+    :param conn:
+    :param current_replicas_populations: list of Population classes
+    :return:
+    """
+    cur = conn.cursor()
+    for n, population in enumerate(current_replicas_populations):
+        smi_list = ','.join([m.GetProp('__smi') for m in population.chromosomes])
+        cur.execute(
+            f"""INSERT OR REPLACE INTO zgenetic_iteration (population_id, population_set) VAlUES({population.n},'{smi_list}')""")
+    conn.commit()
+
+
+def log_population_info_to_db(conn, current_replicas_populations, n_iteration):
+    """
+
+    :param conn:
+    :param current_replicas_populations: list of Population classes
+    :param n_iteration: int
+    :return:
+    """
+    cur = conn.cursor()
+    for n, population in enumerate(current_replicas_populations):
+        id_join_list = ','.join([m.GetProp('_Name') for m in population.chromosomes])
+        smi_list = [m.GetProp('__smi') for m in population.chromosomes]
+        smi_join_list = ','.join(smi_list)
+        n_uniq_smi = len(set(smi_list))
+        cur.execute(
+            f"""INSERT OR REPLACE INTO zgenetic_log (iteration, population_id, population_set, population_smiset, population_n_uniqsmi, fitness)
+                            VAlUES({n_iteration},
+                        {population.n}, '{id_join_list}', '{smi_join_list}', '{n_uniq_smi}', {population.fitness})""")
+    conn.commit()
+    cur.close()
+
+
+def get_mol_from_db(conn, id_list, id_term='smi', add_sql=None):
+    """
+    Return list of Mol with properties of corresponding smiles
+    :param conn
+    :param id_list: smi list or id list depends on id_term value
+    :param id_term: 'smi' or 'id'
+    :param add_sql:
+    :return: list of RDKit molecules read from DB
+    """
+    cur = conn.cursor()
+    sql = (f'SELECT id, smi, protected_user_canon_ids, mw, mol_fitness, docking_score,'
+           f' mol_atom_contribution_map, protected_contrib_canon_ids, mol_block FROM mols WHERE {id_term} IN ({",".join("?" * len(id_list))})')
+    if isinstance(add_sql, str) and add_sql:
+        sql += add_sql
+    mols = []
+    for items in cur.execute(sql, id_list):
+        m = Chem.MolFromSmiles(items[1])
+        # m = Chem.MolFromMolBlock(items[8], removeHs=False)
+        if not m:
+            logging.warning(f'Molecule {items[1]} cannot be converted to mol object.')
+            continue
+        # Chem.AssignStereochemistryFrom3D(m)
+        m = Chem.AddHs(m)
+        m.SetProp('_Name', items[0])
+        m.SetProp('__smi', items[1])
+        m.SetDoubleProp('__mw', float(items[3]))
+        if items[4] is not None:
+            m.SetDoubleProp('_mol_fitness', float(items[4]))
+        if items[5] is not None:
+            m.SetDoubleProp('_docking_score', float(items[5]))
+        if items[2] is not None:
+            m.SetProp('protected_user_canon_ids', items[2])
+        if items[6] is not None:
+            m.SetProp('_mol_atom_contrib', items[6])
+        if items[7] is not None:
+            m.SetProp('_protected_contrib_canon_ids', items[7])
+        # if items[8] is not None:
+        #     m.SetProp('_mol_block', items[8])
+        # atom_contributions_list = eval(items[6])
+        # protected_contrib_atoms = get_atom_contribution.get_protected_contrib_atom_ids(
+        #     mol=m, atom_contrib_list=atom_contributions_list,
+        #     scoring=dock_scoring)
+        # mol.SetProp('_protected_contrib_atoms', str(protected_contrib_atoms))
+        m.SetIntProp('_lifetime', 0)
+        mols.append(m)
+
+    return mols
+
+
+def get_terms_for_smi(conn, smi_list, terms, add_arg=None):
+    """
+    get fitness terms from db
+    :param conn:
+    :param smi_list:
+    :param terms:
+    :param add_arg: str. Example: limit 1
+    :return: [(gene1_term1, gene1_term2..), (geneN_terms)]
+    """
+    cur = conn.cursor()
+    terms_list = list(cur.execute(
+        f"SELECT {', '.join(terms)} FROM mols WHERE smi IN ({','.join('?' * len(smi_list))}) {add_arg if add_arg is not None else ''}",
+        smi_list))
+    cur.close()
+    return terms_list
+
+
+def check_insert_data_for_duplicates_in_db(conn, data, n_mol, n_iteration):
+    """
+
+    :param data:
+    :param n_mol:
+    :param n_iteration:
+    :return: list of data without duplicates, new n_mol
+    """
+    new_smi_list = [i[2] for i in data]
+    # data_in_db = self.get_terms_for_smi(new_smi_list, terms=['id', 'smi'])
+    data_in_db = get_terms_for_smi(conn=conn, smi_list=new_smi_list, terms=['smi'])
+    smi_list_in_db = [i[0] for i in data_in_db]
+    uniq_data_list, uniq_smi_list = [], []
+    for data_mol in data:
+        if data_mol[2] in smi_list_in_db:
+            continue
+        data_mol = list(data_mol)
+        n_mol += 1
+        mol_id = f"{str(n_iteration).zfill(3)}-{str(n_mol).zfill(6)}-00"  # stereoid
+        data_mol[0] = mol_id
+        uniq_data_list.append(tuple(data_mol))
+        uniq_smi_list.append(data_mol[2])
+
+    return uniq_data_list, uniq_smi_list, n_mol
