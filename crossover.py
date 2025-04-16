@@ -251,12 +251,12 @@ def prepare_to_insert_or_update_to_cremdb(frag_data_list, unique_env_core_pairs_
     try:
         for res_item_base, res_item_contribution in p.imap_unordered(prepare_for_insert_to_cremdb_mp, frag_data_list):
             if (res_item_base[0], res_item_base[1]) in unique_env_core_pairs_to_update:
-                # env, core, freq
-                freq_data_update.append((res_item_base[0], res_item_base[1], res_item_base[5]))
+                # freq, env, core
+                freq_data_update.append((res_item_base[5], res_item_base[0], res_item_base[1]))
             else:
                 # env_frag, core_smi, num_heavy_atom, sma, dist2, freq
                 res_data_base_to_insert.append(res_item_base)
-            # env_frag, core_smi, contribution_mean, contribution_mean_list
+            # contribution_mean, contribution_mean_list, env_frag, core_smi
             res_data_contribution_insert_and_update.append(res_item_contribution)
     finally:
         p.close()
@@ -332,27 +332,26 @@ def add_data_to_db(base_data_to_insert, freq_data_to_update,
             cols = ', '.join(cols_list)
             cur.executemany(f"INSERT INTO {table_name} ({cols}) VAlUES({','.join('?' * len(cols_list))})",
                             base_data_to_insert)
-            conn.commit()
+            # conn.commit()
 
         # join freq + contrib info
         if freq_data_to_update:
-            for env, core_smi, freq in freq_data_to_update:
-                conn.execute(f"""UPDATE {table_name}
+            conn.executemany(f"""UPDATE {table_name}
                                      SET
                                          freq = ?
                                      WHERE
                                          env = ? AND core_smi = ?
-                                      """, (freq, env, core_smi))
-            conn.commit()
+                                      """, freq_data_to_update)
 
-        for env, core_smi, contrib_mean_value, contrib_value_lists in contrib_data_to_insert_and_update:
-            conn.execute(f"""UPDATE {table_name}
-                                 SET
-                                     contribution_mean = ?,
-                                     contribution_mean_list = ?
-                                 WHERE
-                                     env = ? AND core_smi = ?
-                                  """, (contrib_mean_value, contrib_value_lists, env, core_smi))
+        # for env, core_smi, contrib_mean_value, contrib_value_lists in contrib_data_to_insert_and_update:
+        # contribution_mean, contribution_mean_list, env, core
+        conn.executemany(f"""UPDATE {table_name}
+                             SET
+                                 contribution_mean = ?,
+                                 contribution_mean_list = ?
+                             WHERE
+                                 env = ? AND core_smi = ?
+                              """, contrib_data_to_insert_and_update)
         conn.commit()
 
     # return output_fname
@@ -385,28 +384,29 @@ def update_by_existing_contrib_data(new_contrib_pddata, db_fname, radius):
                           })
 
     if not os.path.isfile(db_fname):
-        contrib_data_list = [list(i) for i in contrib_mean_pddata.itertuples(index=False)]
+        contrib_data_list = [list(i) for i in new_contrib_pddata.itertuples(index=False)]
         return contrib_data_list, []
 
     table_name = 'radius%i' % radius
-    unique_pairs = contrib_mean_pddata[['env', 'core_smi']].drop_duplicates()
+    unique_index_pairs = new_contrib_pddata[['env', 'core_smi']].drop_duplicates()
 
-    pairs_str = ",".join(
+    new_index_pairs_str = ",".join(
         f"('{row.env}','{row.core_smi}')"
-        for row in unique_pairs.itertuples(index=False))
+        for row in unique_index_pairs.itertuples(index=False))
 
     sql = f"""
     SELECT env, core_smi, freq, contribution_mean, contribution_mean_list
     FROM {table_name}
-    WHERE (env, core_smi) IN ({pairs_str});
+    WHERE (env, core_smi) IN ({new_index_pairs_str})
+    AND contribution_mean IS NOT NULL;
     """
 
     with sqlite3.connect(db_fname) as conn:
-        filtered = pd.read_sql(sql, conn)
+        db_data_for_env_core_pairs = pd.read_sql(sql, conn)
 
-    unique_pairs_to_update = [tuple(i) for i in filtered[['env', 'core_smi']].drop_duplicates().itertuples(index=False)]
-
-    new = pd.concat([contrib_mean_pddata, filtered])
+    unique_index_pairs_to_update = [tuple(i) for i in db_data_for_env_core_pairs[['env', 'core_smi']].drop_duplicates().itertuples(index=False)]
+    # db_data_for_env_core_pairs = db_data_for_env_core_pairs.dropna('contribution_mean')
+    new = pd.concat([new_contrib_pddata, db_data_for_env_core_pairs])
     new['contrib_sum'] = new['contribution_mean'] * new['freq']
     new_mean_data = new.groupby(['env', 'core_smi']).apply(update_mean, include_groups=False).reset_index()
 
@@ -414,7 +414,7 @@ def update_by_existing_contrib_data(new_contrib_pddata, db_fname, radius):
                                           'contribution_mean_list']]
 
     contrib_data_list = [list(i) for i in new_mean_data.itertuples(index=False)]
-    return contrib_data_list, unique_pairs_to_update
+    return contrib_data_list, unique_index_pairs_to_update
 
 
 def create_or_update_crossover_db(mol_list, out_fname, radius, ncpu):
@@ -426,10 +426,12 @@ def create_or_update_crossover_db(mol_list, out_fname, radius, ncpu):
     :param ncpu: int
     :return:
     """
-    contribution_dict = {i.GetProp('__smi'): eval(i.GetProp('_atom_contribution'))
-    if i.HasProp('_atom_contribution') else None for i in mol_list}
+    mol_list_with_not_0_fitness =  [mol for mol in mol_list if mol.GetDoubleProp('_mol_fitness') >= 0]
 
-    fragment_list = run_fragmentation(mol_list=mol_list, ncpu=ncpu, radius=radius)
+    contribution_dict = {mol.GetProp('__smi'): eval(mol.GetProp('_mol_atom_contrib'))
+    if mol.HasProp('_mol_atom_contrib') else None for mol in mol_list_with_not_0_fitness}
+
+    fragment_list = run_fragmentation(mol_list=mol_list_with_not_0_fitness, ncpu=ncpu, radius=radius)
 
     # ('env', 'core_smi', 'num_heavy_atom', 'freq', 'contribution_mean', 'contribution_mean_list')
     fragment_contribution_pddata_new = calculate_fragment_contribution(fragment_data_list=fragment_list,
