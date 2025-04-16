@@ -1,18 +1,17 @@
-import logging
 import os.path
-from functools import partial
 import sqlite3
-from multiprocessing import Pool
+from functools import partial
 from itertools import chain
+from multiprocessing import Pool
 
+import numpy as np
+import pandas as pd
 from crem import crem
 from crem import import_env_to_db
-import pandas as pd
 from rdkit import Chem
-import numpy as np
 
-from get_atom_contribution import get_protected_contrib_atom_ids
-from sklearn.preprocessing import scale
+import molecules
+import user_protected_atoms
 
 def sample_contrib_crem(row_ids, cur, radius, n):
     """
@@ -36,7 +35,7 @@ def sample_contrib_crem(row_ids, cur, radius, n):
 
     rowids_list, contrib_values = [], []
     for rowid, contribution_mean in _get_replacements(cur, radius, row_ids):
-        if contribution_mean < 0.2: # < 0.2 <0
+        if not contribution_mean or contribution_mean < 0.2:  # < 0.2 <0
             continue
         rowids_list.append(rowid)
         contrib_values.append(contribution_mean)
@@ -47,6 +46,7 @@ def sample_contrib_crem(row_ids, cur, radius, n):
     # contrib_values_scaled = [i+ 1e-8 for i in  scale(contrib_values)]
     # contrib_values_scaled = contrib_values
     contrib_values_scaled_prob = np.array(contrib_values) / sum(contrib_values)
+    # selected_ids = np.random.choice(rowids_list, n, replace=False, p=contrib_values_scaled_prob**2).tolist()
     selected_ids = np.random.choice(rowids_list, n, replace=False, p=contrib_values_scaled_prob).tolist()
 
     # logging.info('Crossover selected fragment: '
@@ -60,12 +60,13 @@ def sample_contrib_crem(row_ids, cur, radius, n):
 
     return selected_ids
 
+
 def _get_fragment_contribution(fragment_atom_ids, atom_contribution_map):
     """
 
-    :param fragment_atom_ids:
+    :param fragment_atom_ids: list of atom_idxs
     :param atom_contribution_map:
-    :return: mean contribution value or None if no contributions for any atoms
+    :return: sum of contribution value or None if no contributions for any atoms
     """
 
     fragment_contributions_list = []
@@ -73,6 +74,7 @@ def _get_fragment_contribution(fragment_atom_ids, atom_contribution_map):
     if not atom_contribution_map:
         return None
 
+    # dict with atom_idxs to have hashed atom_idxs
     for atom_contribution in atom_contribution_map:
         atom_idx, canon_idx, ele, value, is_hbdonor = atom_contribution
         if atom_idx in fragment_atom_ids:
@@ -96,10 +98,10 @@ def get_fragment_contribution_mp(fragment_data, atom_contribution_dict):
     fragment_atom_ids = fragment_data[2]
     smi = fragment_data[3]
     atom_contribution_map = atom_contribution_dict[smi]
-    fragment_contribution_mean_value = _get_fragment_contribution(fragment_atom_ids=fragment_atom_ids,
+    fragment_contribution_sum_value = _get_fragment_contribution(fragment_atom_ids=fragment_atom_ids,
                                                                   atom_contribution_map=atom_contribution_map)
     # what if no contr for fragments? should we keep?
-    return env, core_smi, fragment_contribution_mean_value
+    return env, core_smi, fragment_contribution_sum_value
 
 
 def calculate_fragment_contribution(fragment_data_list, atom_contribution_dict, ncpu):
@@ -111,7 +113,7 @@ def calculate_fragment_contribution(fragment_data_list, atom_contribution_dict, 
 
     """
 
-    def calc_mean(rows):
+    def calc_advanced_mean(rows):
         mean = rows['contribution_mean_value'].mean().round(3)
         freq = len(rows)
         contribution_mean_list = str(rows['contribution_mean_value'].round(3).to_list())
@@ -119,20 +121,20 @@ def calculate_fragment_contribution(fragment_data_list, atom_contribution_dict, 
                           'freq': freq,
                           'contribution_mean_list': contribution_mean_list})
 
-    all_res = []
+    sum_fragment_value_res = []
     p = Pool(ncpu)
     try:
         for res in p.imap_unordered(partial(get_fragment_contribution_mp,
                                             atom_contribution_dict=atom_contribution_dict),
                                     fragment_data_list, chunksize=1000):
-            all_res.append(res)
+            sum_fragment_value_res.append(res)
     finally:
         p.close()
         p.join()
 
-    pd_fragment_contribution = pd.DataFrame(all_res, columns=['env', 'core_smi', 'contribution_mean_value']).dropna(
+    pd_fragment_contribution = pd.DataFrame(sum_fragment_value_res, columns=['env', 'core_smi', 'contribution_mean_value']).dropna(
         axis='index')
-    pd_fragment_contribution_mean = pd_fragment_contribution.groupby(['env', 'core_smi']).apply(calc_mean,
+    pd_fragment_contribution_mean = pd_fragment_contribution.groupby(['env', 'core_smi']).apply(calc_advanced_mean,
                                                                                                 include_groups=False).reset_index()
     pd_fragment_contribution_mean['num_heavy_atom'] = pd_fragment_contribution_mean['core_smi'].apply(
         lambda x: cal_core_num_heavy_atom(x))
@@ -152,19 +154,42 @@ def fragment_mol_mp(mol, radius):
 
     :param mol:
     :param radius:
-    :return: (env, core, fragment_rdkit_ids, smi)
+    :return: [(env, core, fragment_rdkit_ids, smi), ]
     """
-    protected_contribution_ids = []
-    if mol.HasProp('_protected_contrib_atoms'):
-        # logging.debug('Use atom contributions for crossover')
-        protected_contribution_ids = eval(mol.GetProp('_protected_contrib_atoms'))
+    protected_ids = set()
 
-    res_with_num_heavy_atom_and_smi = list(map(partial(add_smi_to_frag_item, smi=mol.GetProp('__smi')),
-                                               crem.__fragment_mol(mol, radius=radius,
-                                                                   protected_ids=protected_contribution_ids,
-                                                                   symmetry_fixes=True)))
+    if mol.HasProp('protected_user_canon_ids'):
+        protected_user_ids = set(
+            user_protected_atoms.get_atom_idxs_for_canon(
+                mol=mol, canon_idxs=list(map(int, mol.GetProp('protected_user_canon_ids').split(',')))))
+    else:
+        protected_user_ids = set()
 
-    return res_with_num_heavy_atom_and_smi
+    if mol.HasProp('_protected_contrib_atom_canon_ids'):
+        protected_contrib_canon_ids = eval(mol.GetProp('_protected_contrib_atom_canon_ids'))
+        protected_contrib_ids = set(user_protected_atoms.get_atom_idxs_for_canon(
+            mol=mol, canon_idxs=protected_contrib_canon_ids))
+    else:
+        protected_contrib_ids = set()
+
+    protected_ids.update(protected_user_ids, protected_contrib_ids)
+
+    for i in protected_ids:
+        mol.GetAtomWithIdx(i).SetIntProp('__tmp', 1)
+
+    mol = molecules.neutralize_atoms(Chem.RemoveHs(mol))
+
+    for a in mol.GetAtoms():
+        if a.HasProp('__tmp') and a.GetIntProp('__tmp'):
+            mol.append(a.GetIdx())
+            a.ClearProp('__tmp')
+
+    fragment_tuples_with_smi = list(map(partial(add_smi_to_frag_item, smi=mol.GetProp('__smi')),
+                            crem.__fragment_mol(mol, radius=radius,
+                                                protected_ids=protected_ids,
+                                                symmetry_fixes=True)))
+
+    return fragment_tuples_with_smi
 
 
 def run_fragmentation(mol_list, ncpu, radius):
@@ -204,9 +229,8 @@ def prepare_for_insert_to_cremdb_mp(item):
 
     env_frag, core_smi, num_heavy_atom, freq, contribution_mean, contribution_mean_list = item
     sma, dist2 = import_env_to_db.__get_additional_data(data=[(env_frag, core_smi)], pool=None)[0]
-
-    return (env_frag, core_smi, num_heavy_atom, sma, dist2, freq), (
-        env_frag, core_smi, contribution_mean, contribution_mean_list)
+    return (env_frag, core_smi, num_heavy_atom, sma, dist2, freq), \
+        (contribution_mean, contribution_mean_list, env_frag, core_smi)
 
 
 def prepare_to_insert_or_update_to_cremdb(frag_data_list, unique_env_core_pairs_to_update, ncpu):
@@ -310,6 +334,7 @@ def add_data_to_db(base_data_to_insert, freq_data_to_update,
                             base_data_to_insert)
             conn.commit()
 
+        # join freq + contrib info
         if freq_data_to_update:
             for env, core_smi, freq in freq_data_to_update:
                 conn.execute(f"""UPDATE {table_name}
@@ -333,15 +358,15 @@ def add_data_to_db(base_data_to_insert, freq_data_to_update,
     # return output_fname
 
 
-def update_by_existing_contrib_data(contrib_mean_pddata, db_fname, radius):
+def update_by_existing_contrib_data(new_contrib_pddata, db_fname, radius):
     """
 
-    :param contrib_mean_pddata: pd.DataFrame(cols=['env', 'core_smi', 'num_heavy_atom', 'freq', 'contribution_mean', 'contribution_mean_list']]
+    :param new_contrib_pddata: pd.DataFrame(cols=['env', 'core_smi', 'num_heavy_atom', 'freq', 'contribution_mean', 'contribution_mean_list']]
     :param db_fname: crem db fragment db with previous fragments
     :param radius: int
     :return:
     Updated mean contrib values: list[(env, core_smi, freq, contribution_mean, contribution_mean_list),]
-    Unique pairs to update: list[(env, core),]
+    Unique db_indexes pairs to update: list[(env, core),]
     """
 
     def update_mean(rows):
@@ -395,7 +420,7 @@ def update_by_existing_contrib_data(contrib_mean_pddata, db_fname, radius):
 def create_or_update_crossover_db(mol_list, out_fname, radius, ncpu):
     """
     Create CReM fragment Database from generated molecules with Docking Score contribution Info
-    :param mol_list: list of mols with __smi, _atom_contribution, _protected_contrib_atoms properties
+    :param mol_list: list of mols with Hs with __smi, _atom_contribution, _protected_contrib_mol_atom_ids properties
     :param out_fname: CReM fragment db name
     :param radius: int
     :param ncpu: int
