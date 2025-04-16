@@ -52,7 +52,6 @@ def mutate_replicas_populations(conn, replicas_populations,
     :return: replicas_populations, smi_uniq_pool_per_population
     """
 
-    # TODO redo the for cycle - make nice 1 by 1 solution
     s = time.time()
     for n, population in enumerate(replicas_populations):
         population.idx_to_mutate, population.idx_to_crossover = __get_idxs_in_population_to_mutate_or_to_crossover_child(
@@ -108,7 +107,6 @@ def mutate_replicas_populations(conn, replicas_populations,
 
     # self.db_access.open_db()
 
-    # TODO cols from dict? future changes are not going to disrupt code
     # prepared_data_to_db_list_crossover_new, n_mol = self.db_access.check_insert_data_for_duplicates_in_db(
     #     prepared_data_to_db_list_crossover,
     #     n_mol=self.n_mol,
@@ -493,7 +491,6 @@ def __mutate_replicas_population(replicas_populations,
     :param kwargs:
     :return:
     """
-    # TODO redo whole function
     prepared_data_to_db_list, all_mol_idxs_to_mutate, failed_mutations = [], [], []
     batch_size = 50
     sample_func = None
@@ -598,7 +595,6 @@ def __get_mutated_mol(mol_to_mutate_withHs, fragment_db, batch_size=10,
 
     mol_to_mutate_withHs = Chem.rdchem.Mol(mol_to_mutate_withHs)
 
-    # TODO does mutation need neutralization? only if 3d form used
     # if not max_size and ('max_size' not in kwargs or kwargs['max_size'] is None):
     #     # logging.debug('Set CReM max_size dynamicly based on mol_to_mutate_withHs properties')
     #     max_size = self.__get_dynamic_max_size_for_mutation(
@@ -680,7 +676,6 @@ def __get_mutated_mol(mol_to_mutate_withHs, fragment_db, batch_size=10,
                                db_name=fragment_db,
                                symmetry_fixes=True,
                                sample_func=sample_func,
-                               # TODO check if mutation need limitation
                                # mw=(1, mw), rtb=(0, rtb), logp=(-100, logp), tpsa=(0, tpsa),
                                **kwargs
                                ))
