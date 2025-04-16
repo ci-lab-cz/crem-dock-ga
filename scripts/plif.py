@@ -130,7 +130,7 @@ def get_hbdonor_ligand_atom_idx(mol, plif_protein_fname, sanitize_protein):
     plf_prot = plf.Molecule(Chem.MolFromPDBFile(plif_protein_fname, removeHs=False, sanitize=sanitize_protein))
     # fp = plf.Fingerprint(['Hydrophobic', 'HBDonor', 'HBAcceptor', 'Anionic', 'Cationic', 'CationPi', 'PiCation',
     #                       'FaceToFace', 'EdgeToFace', 'MetalAcceptor'])
-    fp = plf.Fingerprint(['HBDonor'], vicinity_cutoff=6)
+    fp = plf.Fingerprint(['HBDonor'], vicinity_cutoff=4.5)
     ifp = fp.generate(plf.Molecule.from_rdkit(mol), plf_prot, metadata=True)
     ligand_atom_idxs = set(chain.from_iterable([j['indices']['ligand'] for i in ifp.values() for j in i['HBDonor']]))
 
