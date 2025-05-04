@@ -5,11 +5,12 @@ from collections import defaultdict
 
 import numpy as np
 from rdkit import Chem
+from rdkit.Chem import AllChem
 from rdkit.Chem.EnumerateStereoisomers import StereoEnumerationOptions, EnumerateStereoisomers
 from rdkit.Chem import rdFMCS
 
-def get_isomers(mol, maxIsomers=32):
-    opts = StereoEnumerationOptions(tryEmbedding=True, maxIsomers=maxIsomers)
+def get_isomers(mol, maxIsomers=1):
+    opts = StereoEnumerationOptions(tryEmbedding=True, maxIsomers=maxIsomers, onlyUnassigned=True)
     # this is a workaround for rdkit issue - if a double bond has STEREOANY it will cause errors at
     # stereoisomer enumeration, we replace STEREOANY with STEREONONE in these cases
     try:
@@ -57,8 +58,10 @@ def get_major_tautomer(mol_dict):
 def get_heavy_atoms_with_all_protected_Hs(mol, protected_ids):
     """
     Return a list of heavy atom indices that have all bound hydrogens protected
+    mol:
+    protected_ids: 
     """
-    protected_set = set(protected_ids)  # for fast membership tests
+    protected_set = set(protected_ids)
     heavy_atoms_with_all_protected_h = set()
 
     for atom in mol.GetAtoms():
@@ -134,3 +137,11 @@ def get_rmsd(child_mol, parent_mol):
             if rms < best_rms:
                 best_rms = rms
     return round(best_rms, 3)
+
+def calc_median_diversity(mols):
+    fps = [AllChem.GetMorganFingerprint(m, 2) for m in mols]
+    sim_values = []
+    for n in range(len(fps) - 1):
+        sim_values.extend(DataStructs.BulkTanimotoSimilarity(fps[n], fps[n + 1:]))
+    diversity_values = [1 - i for i in sim_values]
+    return round(np.median(diversity_values), 3)

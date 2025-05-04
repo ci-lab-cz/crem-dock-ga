@@ -1,7 +1,6 @@
 import logging
 import os
 import tempfile
-import timeit
 import subprocess
 
 from rdkit import Chem
@@ -14,7 +13,12 @@ from easydock import gnina_dock, vina_dock
 import user_protected_atoms
 from scripts.plif import get_hbdonor_ligand_atom_idx
 import molecules
-
+from multiprocessing import Pool
+import sqlite3
+from itertools import chain
+from functools import partial
+import database
+# import multiprocessing, logging; multiprocessing.log_to_stderr(logging.DEBUG)
 
 def rescore_gnina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_complex=1):
     """
@@ -92,6 +96,96 @@ def rescore_vina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_compl
     # 'mol_block': mol_block}
 
 
+def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncpu, config, plif_protein_fname,
+                                              dock_scoring):
+    """
+
+    :param db_fname:
+    :param population_replicas:
+    :param ncpu:
+    :param config:
+    :param plif_protein_fname:
+    :param dock_scoring: gnina or vina
+    :return:
+    """
+    population_replicas_smiles = list \
+        (set([mol.GetProp('__smi') for population in population_replicas for mol in population.chromosomes]))
+
+    conn = sqlite3.connect(db_fname)
+    pdbqt_terms_mols_list = []
+    try:
+        cur = conn.cursor()
+
+        # TODO should we use atom contribution if mol_fitness is 0?
+        # AND mol_fitness > 0
+        smiles = list(chain.from_iterable(cur.execute(
+            f"SELECT smi FROM mols WHERE pdb_block IS NOT NULL AND pdbqt_contribution IS NULL AND smi IN ({','.join('?' * len(population_replicas_smiles))})",
+            population_replicas_smiles)))
+        logging.debug(f'Length of smiles to calculate contributions: {len(smiles)}')
+
+        if len(smiles) == 0:
+            return
+
+        pdbqt_terms_mols_list = database.get_terms_for_smi(conn=conn,
+                                                           smi_list=smiles,
+                                                           terms=['id', 'pdb_block', 'mol_block', 'docking_score', 'smi'])
+        cur.close()
+    finally:
+        conn.close()
+        conn = None
+
+    logging.debug('start atom contribution calculation')
+    # pool_ncpu = ncpu // ncpu_per_complex
+    logging.debug('start atom contribution masking calculation')
+    masked_pdbqt_with_molid_list = []  # (mol_id, atom_id, pdbqt_with_masked_atom, docking_score_initial)
+
+    with Pool(min(len(pdbqt_terms_mols_list), ncpu * 3)) as p:
+        for res in p.starmap(masking,
+                             [(i[0], i[1], float(i[3])) for i in pdbqt_terms_mols_list]):
+            if res:
+                masked_pdbqt_with_molid_list.extend(res)
+    logging.debug('end atom contribution masking calculation')
+    logging.debug('start atom contribution docking calculation')
+    atom_contrib_with_molid_dict = {}  # {mol_id: {atom_id: docking_score_diff}}
+    ncpu_per_complex = ncpu // len(masked_pdbqt_with_molid_list) + 5  # +10
+    # logging.debug(f'masking data: {len(masked_pdbqt_with_molid_list)}. {ncpu_per_complex}')
+
+    with Pool(ncpu) as p:
+        for res in p.map(partial(masking_docking,
+                                 scoring=dock_scoring, config=config,
+                                 ncpu_per_complex=ncpu_per_complex),
+                         masked_pdbqt_with_molid_list):
+            if res:
+                mol_id, atom_id, score_diff = res
+                if mol_id in atom_contrib_with_molid_dict.keys():
+                    atom_contrib_with_molid_dict[mol_id].update({atom_id: score_diff})
+                else:
+                    atom_contrib_with_molid_dict[mol_id] = {atom_id: score_diff}
+    logging.debug('end atom contribution docking calculation')
+    logging.debug('start atom contribution from docking calculation')
+    masking_res_list = []
+    for mol_id, pdbqt_block, mol_block, _, smi in pdbqt_terms_mols_list:
+        masking_res_list.append((mol_id, pdbqt_block, mol_block, smi, atom_contrib_with_molid_dict[mol_id]))
+
+    mol_atom_contribution_res_list = []
+
+    with Pool(min(len(masking_res_list), ncpu * 3)) as p:
+        for res in p.starmap(partial(get_molidx_atom_contribution,
+                                     plif_protein_fname=plif_protein_fname, scoring=dock_scoring),
+                             masking_res_list):
+            if res:
+                mol_atom_contribution_res_list.append(res)
+    logging.debug('end atom contribution from docking calculation')
+    logging.debug(f'end atom contribution calculation')
+
+    conn = sqlite3.connect(db_fname)
+    try:
+        logging.debug('start updating pdbqt contribution to db')
+        database.update_pdbqt_contrib_db(conn, pdbqt_contrib_list=mol_atom_contribution_res_list)
+        logging.debug('finish updating pdbqt contribution to db')
+    finally:
+        conn.close()
+
 def mask_atom_by_atom(ligand_pdbqt):
     '''
 
@@ -100,7 +194,6 @@ def mask_atom_by_atom(ligand_pdbqt):
     '''
 
     ligand_pdbqt_lines = ligand_pdbqt.split('\n')
-    # breakpoint()
     ligand_pdbqt_lines = [i for i in ligand_pdbqt_lines if not i.startswith('MODEL') and not i.startswith('ENDMDL')]
     for n, line in enumerate(ligand_pdbqt_lines):
         if line.startswith('ATOM') or line.startswith('HETATM'):
@@ -111,7 +204,11 @@ def mask_atom_by_atom(ligand_pdbqt):
             new_line = line
             new_line = new_line[:12] + ' H  ' + new_line[16:]
             new_line = new_line[:77] + 'H ' + new_line[80:]
-            assert len(new_line) == len(line)
+            try:
+                assert len(new_line) == len(line)
+            except AssertionError as e:
+                logging.exception(f'Error with masking: {e}')
+                return
 
             tmp_mol = '\n'.join(ligand_pdbqt_lines[:n] + [new_line] + ligand_pdbqt_lines[n + 1:])
             yield tmp_mol, (atom_id, atom_name, atom_type)
@@ -145,8 +242,10 @@ def masking_docking(masked_pdbqt_with_molid_tuple,
 
 def masking(mol_id, pdbqt_block, docking_score_initial):
     res = []
-    for tmp_pdbqt_with_masked_atom, (atom_id, atom_name, atom_type) in mask_atom_by_atom(pdbqt_block):
-        res.append((mol_id, atom_id, tmp_pdbqt_with_masked_atom, docking_score_initial))
+    for result in mask_atom_by_atom(pdbqt_block):
+        if result:
+            tmp_pdbqt_with_masked_atom, (atom_id, atom_name, atom_type) = result
+            res.append((mol_id, atom_id, tmp_pdbqt_with_masked_atom, docking_score_initial))
     return res
 
 
@@ -161,7 +260,7 @@ def get_molidx_atom_contribution(mol_id, pdbqt_block, mol_block, smi, atom_contr
                                                            plif_protein_fname=plif_protein_fname,
                                                            mol_id=mol_id)
     if not mol_atom_contributions_idx_list:
-        return mol_id, pdbqt_bfactor, [], []
+        return str(pdbqt_bfactor), None, None, None, mol_id
 
     protected_mol_atom_ids = get_protected_contrib_mol_atom_ids(mol=mol_from_molblock,
                                                                 atom_contrib_list=mol_atom_contributions_idx_list,
@@ -171,7 +270,7 @@ def get_molidx_atom_contribution(mol_id, pdbqt_block, mol_block, smi, atom_contr
     if res:
         protected_smi_atom_canon_ids, protected_smi_ele_list = res
     else:
-        return mol_id, pdbqt_bfactor, [], []
+        return str(pdbqt_bfactor), None, None, None, mol_id
 
 
     return (str(pdbqt_bfactor), str(mol_atom_contributions_idx_list), str(protected_smi_atom_canon_ids),
@@ -239,7 +338,11 @@ def get_pdbqt_bfactor(ligand_pdbqt_block, ligand_atom_weights):
         if line.startswith('ATOM') or line.startswith('HETATM'):
             atom_id = int(line[6:11])
             new_line = line[:60] + ' ' + str(ligand_atom_weights[int(atom_id)]).rjust(5) + line[66:]  # 60 66
-            assert len(new_line) == len(line)
+            try:
+                assert len(new_line) == len(line)
+            except AssertionError as e:
+                logging.exception(f'pdbqt_factor contribution error: {len(new_line)} != {len(line)} {pdb_block_lines}')
+                return None
             new_pdb.append(new_line)
         else:
             new_pdb.append(line)
@@ -248,7 +351,7 @@ def get_pdbqt_bfactor(ligand_pdbqt_block, ligand_atom_weights):
     return new_pdb_string
 
 
-# TODO ref_mol or ref_mol block instead of smiles
+# TODO ref_mol or mol block instead of smiles
 def get_mol_contrib_list(ref_mol, pdbqt_block, pdbqt_atom_contributions_dict, plif_protein_fname, mol_id):
     """
 
@@ -302,7 +405,7 @@ def get_mol_contrib_list(ref_mol, pdbqt_block, pdbqt_atom_contributions_dict, pl
         assert len(mol_match) == 1
         assert len(mol_match[0]) == len(pdbqt_atom_contributions_dict.keys())
     except AssertionError as e:
-        logging.warning(f'Not uniq match between pdbqt and mol: {mol_id} {e}')
+        logging.exception(f'Not uniq match between pdbqt and mol: {mol_id} {e}')
         return None
 
     hbdonor_ligand_pdbqt_idxs = get_hbdonor_ligand_atom_idx(mol=pdbqt_mol, plif_protein_fname=plif_protein_fname,
@@ -385,9 +488,13 @@ def get_protected_contrib_smi_atom_canon_ids(mol, smi, protected_mol_ids):
 
     mol_neutralized = Chem.AddHs(molecules.neutralize_atoms(Chem.RemoveHs(mol)), addCoords=True)
 
-    assert Chem.MolToSmiles(Chem.RemoveHs(mol_neutralized), isomericSmiles=False) == Chem.MolToSmiles(Chem.MolFromSmiles(smi), isomericSmiles=False), \
-        (f' Contribution Mol-Smi match error: Mol: {Chem.MolToSmiles(Chem.RemoveHs(mol_neutralized), isomericSmiles=False )}'
-         f' does not equal to Smi: {smi}')
+    try:
+        assert Chem.MolToSmiles(Chem.RemoveHs(mol_neutralized), isomericSmiles=False) == Chem.MolToSmiles(Chem.MolFromSmiles(smi), isomericSmiles=False)
+    except AssertionError as e:
+        logging.exception(f' Contribution mol-smi match error: Mol: {Chem.MolToSmiles(Chem.RemoveHs(mol_neutralized), isomericSmiles=False )}'
+         f' does not equal to Smi: {smi} {e}')
+        return None
+
 
     protected_ids_after_neutralization = []
     for a in mol_neutralized.GetAtoms():
@@ -405,16 +512,23 @@ def get_protected_contrib_smi_atom_canon_ids(mol, smi, protected_mol_ids):
     # # check transfer
     protected_ids_after_neutralization_ele = [mol_neutralized.GetAtomWithIdx(idx).GetSymbol() for idx
                                               in protected_ids_after_neutralization]
-
-    assert all([i in protected_ids_ele for i in protected_ids_after_neutralization_ele])
+    try:
+        assert all([i in protected_ids_ele for i in protected_ids_after_neutralization_ele])
+    except AssertionError as e:
+        logging.exception(f'Atom contribution error. Not corresponded protected_ids_ele before and after neutralization: '
+                      f'{protected_ids_ele} and {protected_ids_after_neutralization_ele}'
+                        f'for {smi} '
+                      f'{e}')
+        return None
 
     # protected_canon_ids_after_neutralization = user_protected_atoms.get_canon_for_atom_idx(mol_neutralized, protected_ids_after_neutralization)
 
     mol_match = smi_mol.GetSubstructMatches(mol_neutralized, useChirality=False)
     try:
         assert len(mol_match) == 1
-    except AssertionError:
-        logging.error(f'Not unique match smi with mol: {smi} for atom contribution')
+    except AssertionError as e:
+        logging.exception(f'No unique match smi-mol: {smi} for atom contributions '
+                      f'{e}')
         return None
 
     protected_canon_ids_smi = []
