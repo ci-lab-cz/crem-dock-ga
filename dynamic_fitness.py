@@ -5,6 +5,24 @@ import numpy as np
 
 import database
 import logging
+# import multiprocessing, logging; multiprocessing.log_to_stderr(logging.DEBUG)
+import sqlite3
+
+
+
+def softmax_vina(scores, alpha=1.0, best_score=None):
+    scaled = alpha * np.array(scores)
+    if best_score is None:
+        best_score = np.min(scaled)
+    exps = np.exp(np.array(best_score-scaled).astype(float))
+    return exps / np.sum(exps)
+
+def softmax_gnina(scores, alpha=1.0, best_score=None):
+    scaled = alpha * np.array(scores)
+    if best_score is None:
+        best_score = np.max(scaled)
+    exps = np.exp(np.array(scaled-best_score).astype(float))
+    return exps / np.sum(exps)
 
 
 def get_dynamic_sigmoid_param_dict(conn, terms, terms_maximize, terms_minimize,
@@ -70,12 +88,12 @@ def _return_fitness_gene_function_with_molids(terms, fitness_function, dynamic_s
     fitness = fitness_function(terms=terms[1], cutoff=cutoff, dynamic_sigmoid_param_dict=dynamic_sigmoid_param_dict)
     return mol_name, fitness
 
-def update_gene_fitness(conn, ncpu, dynamic_sigmoid_param_dict, terms, plif_cutoff,
+def update_gene_fitness(db_fname, ncpu, dynamic_sigmoid_param_dict, terms, plif_cutoff,
                         fitness_chromosome_function, max_rmsd, terms_minimize, terms_maximize,
-                        iteration, molids=None):
+                        iteration, update_db, pool, molids=None):
     """
 
-    :param conn:
+    :param db_fname:
     :param ncpu:
     :param dynamic_sigmoid_param_dict:
     :param terms:
@@ -87,49 +105,58 @@ def update_gene_fitness(conn, ncpu, dynamic_sigmoid_param_dict, terms, plif_cuto
     :param molids:
     :return:
     """
-    cur = conn.cursor()
-    # update fitness only for new docked mols
-    if not molids:
-        iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
-        molids = database.get_docked_mol_ids(conn, iteration)
+    conn = sqlite3.connect(db_fname)
+    try:
+        cur = conn.cursor()
+        # update fitness only for new docked mols
+        if not molids:
+            iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
+            molids = database.get_docked_mol_ids(conn, iteration)
 
-    # update max-min values of terms after mutation and docking
-    dynamic_sigmoid_param_dict_tmp = get_dynamic_sigmoid_param_dict(conn=conn, terms=terms, terms_maximize=terms_maximize,
-                                                                    terms_minimize=terms_minimize, plif_cutoff=plif_cutoff,
-                                                                    max_rmsd=max_rmsd)
-    # check if dynamic_dict changed if so update db
-    # mols_terms = {}
-    update_all_fitnesses = False
+        # update max-min values of terms after mutation and docking
+        dynamic_sigmoid_param_dict_tmp = get_dynamic_sigmoid_param_dict(conn=conn, terms=terms, terms_maximize=terms_maximize,
+                                                                        terms_minimize=terms_minimize, plif_cutoff=plif_cutoff,
+                                                                        max_rmsd=max_rmsd)
+        # check if dynamic_dict changed if so update db
+        # mols_terms = {}
+        update_all_fitnesses = False
 
-    if dynamic_sigmoid_param_dict != dynamic_sigmoid_param_dict_tmp:
-        logging.info(
-            f'Update dynamic fitness function: from {dynamic_sigmoid_param_dict} to {dynamic_sigmoid_param_dict_tmp}. '
-            f'iteration {iteration}')
-        all_smiles = list(chain.from_iterable(cur.execute(
-            f"SELECT smi FROM mols WHERE (mol_fitness > 0 OR mol_fitness IS NULL) AND mol_block IS NOT NULL")))
-        mols_terms = {i[0]: {k: j for k, j in zip(terms, i[1:])} for i in
-                      database.get_terms_for_smi(conn=conn,
-                                                 smi_list=all_smiles, terms=['id'] + terms)}
+        if dynamic_sigmoid_param_dict != dynamic_sigmoid_param_dict_tmp:
+            logging.info(
+                f'Update dynamic fitness function: from {dynamic_sigmoid_param_dict} to {dynamic_sigmoid_param_dict_tmp}. '
+                f'iteration {iteration}')
 
-        dynamic_sigmoid_param_dict = dynamic_sigmoid_param_dict_tmp
-        update_all_fitnesses = True
-    else:
-        smi_list = list(chain.from_iterable(cur.execute(
-            f"SELECT smi FROM mols WHERE id IN ({','.join('?' * len(molids))}) AND mol_block IS NOT NULL", molids)))
-        mols_terms = {i[0]: {k: j for k, j in zip(terms, i[1:])} for i in
-                      database.get_terms_for_smi(conn=conn,
-                                                 smi_list=smi_list, terms=['id'] + terms)}
+            if update_db:
+                all_smiles = list(chain.from_iterable(cur.execute(
+                    f"SELECT smi FROM mols WHERE (mol_fitness > 0 OR mol_fitness IS NULL) AND mol_block IS NOT NULL")))
+                mols_terms = {i[0]: {k: j for k, j in zip(terms, i[1:])} for i in
+                              database.get_terms_for_smi(conn=conn,
+                                                         smi_list=all_smiles, terms=['id'] + terms)}
 
-    gene_fitness_list = []
+            dynamic_sigmoid_param_dict = dynamic_sigmoid_param_dict_tmp
+            update_all_fitnesses = True
+        else:
+            smi_list = list(chain.from_iterable(cur.execute(
+                f"SELECT smi FROM mols WHERE id IN ({','.join('?' * len(molids))}) AND mol_block IS NOT NULL", molids)))
+            mols_terms = {i[0]: {k: j for k, j in zip(terms, i[1:])} for i in
+                          database.get_terms_for_smi(conn=conn,
+                                                     smi_list=smi_list, terms=['id'] + terms)}
 
-    with Pool(min(len(mols_terms), ncpu*5)) as p:
-        for mol_id, gene_fitness in p.imap_unordered(partial(_return_fitness_gene_function_with_molids,
-                                                  fitness_function=fitness_chromosome_function,
-                                                  dynamic_sigmoid_param_dict=dynamic_sigmoid_param_dict,
-                                                  cutoff={'plif_sim': plif_cutoff, 'rmsd': max_rmsd}),
-                                          mols_terms.items()):
+        gene_fitness_list = []
+
+        conn.close()
+        # with Pool(min(len(mols_terms), ncpu*3)) as p:
+        for mol_id, gene_fitness in pool.imap_unordered(partial(_return_fitness_gene_function_with_molids,
+                                                      fitness_function=fitness_chromosome_function,
+                                                      dynamic_sigmoid_param_dict=dynamic_sigmoid_param_dict,
+                                                      cutoff={'plif_sim': plif_cutoff, 'rmsd': max_rmsd}),
+                                              mols_terms.items()):
             gene_fitness_list.append((gene_fitness, mol_id))
 
-    database.update_mol_fitness_db(conn=conn, fitness_list=gene_fitness_list)
+        conn = sqlite3.connect(db_fname)
+        database.update_mol_fitness_db(conn=conn, fitness_list=gene_fitness_list)
+
+    finally:
+        conn.close()
 
     return update_all_fitnesses, dynamic_sigmoid_param_dict

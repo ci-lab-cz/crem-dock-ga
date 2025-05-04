@@ -242,6 +242,7 @@ def prepare_to_insert_or_update_to_cremdb(frag_data_list, unique_env_core_pairs_
     :return: 2 list of tuples to insert to db separately
      Base database info: (env, core_smi, num_heavy_atom, sma, dist2, freq)
      Contrib database info: (env, core_smi,  contribution_mean, contribution_mean_list)
+     freq ?
     """
 
     p = Pool(ncpu)
@@ -263,42 +264,6 @@ def prepare_to_insert_or_update_to_cremdb(frag_data_list, unique_env_core_pairs_
         p.join()
 
     return res_data_base_to_insert, freq_data_update, res_data_contribution_insert_and_update
-
-
-# def update_query(update_list, table_name):
-#     """
-#
-#     :param update_list: [(env, core_smi, contrib_mean_value, contrib_value_lists), ]
-#     :return: str. SQL query for update
-#     """
-#     contrib_mean_cases = " ".join(
-#         f'WHEN (env="{_env}" AND core_smi="{_core}") THEN "{_contrib_mean_value}"'
-#         for (_env, _core, _contrib_mean_value, _contrib_value_lists) in update_list
-#     )
-#     contrib_mean_lists_cases = " ".join(
-#         f'WHEN (env="{_env}" AND core_smi="{_core}") THEN "{_contrib_value_lists}"'
-#         for (_env, _core, _contrib_mean_value, _contrib_value_lists) in update_list
-#     )
-#
-#     # Build the row-value list for the WHERE clause
-#     where_pairs = ",".join(
-#         f'("{_env}","{_core}")'
-#         for (_env, _core, _contrib_mean_value, _contrib_value_lists) in update_list
-#     )
-#
-#     # Combine everything into one bulk UPDATE
-#     sql = f"""
-#     UPDATE {table_name}
-#     SET
-#         contribution_mean = CASE
-#             {contrib_mean_cases}
-#         END,
-#         contribution_mean_list = CASE
-#             {contrib_mean_lists_cases}
-#         END
-#     WHERE (env, core_smi) IN ({where_pairs});
-#     """
-#     return sql
 
 
 def add_data_to_db(base_data_to_insert, freq_data_to_update,
@@ -417,17 +382,18 @@ def update_by_existing_contrib_data(new_contrib_pddata, db_fname, radius):
     return contrib_data_list, unique_index_pairs_to_update
 
 
-def create_or_update_crossover_db(mol_list, out_fname, radius, ncpu):
+def create_or_update_crossover_db(mol_list, db_fname_crossover, radius, ncpu):
     """
     Create CReM fragment Database from generated molecules with Docking Score contribution Info
     :param mol_list: list of mols with Hs with __smi, _atom_contribution, _protected_contrib_mol_atom_ids properties
-    :param out_fname: CReM fragment db name
+    :param db_fname_crossover: CReM fragment db name
     :param radius: int
     :param ncpu: int
     :return:
     """
     mol_list_with_not_0_fitness =  [mol for mol in mol_list if mol.GetDoubleProp('_mol_fitness') >= 0]
 
+    ### TODO smi vs mol idxs - neutralization - realign indexes
     contribution_dict = {mol.GetProp('__smi'): eval(mol.GetProp('_mol_atom_contrib'))
     if mol.HasProp('_mol_atom_contrib') else None for mol in mol_list_with_not_0_fitness}
 
@@ -440,7 +406,7 @@ def create_or_update_crossover_db(mol_list, out_fname, radius, ncpu):
 
     fragment_contribution_data_list, unique_pairs_to_update = update_by_existing_contrib_data(
         fragment_contribution_pddata_new,
-        db_fname=out_fname,
+        db_fname=db_fname_crossover,
         radius=radius)
 
     base_data_to_insert, freq_data_to_update, contrib_data_to_insert_and_update = prepare_to_insert_or_update_to_cremdb(
@@ -451,4 +417,4 @@ def create_or_update_crossover_db(mol_list, out_fname, radius, ncpu):
     add_data_to_db(base_data_to_insert=base_data_to_insert,
                    contrib_data_to_insert_and_update=contrib_data_to_insert_and_update,
                    freq_data_to_update=freq_data_to_update,
-                   output_fname=out_fname, radius=radius)
+                   output_fname=db_fname_crossover, radius=radius)

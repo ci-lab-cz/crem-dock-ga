@@ -1,5 +1,6 @@
 import logging
 import sqlite3
+import time
 from functools import partial
 from multiprocessing import Pool
 from itertools import chain
@@ -17,6 +18,7 @@ from auxiliary import calc_rtb
 from molecules import get_isomers, get_rmsd
 from scripts import plif
 from user_protected_atoms import get_canon_for_atom_idx, get_protected_canon_ids
+# import multiprocessing, logging; multiprocessing.log_to_stderr(logging.DEBUG)
 
 
 def create_db(fname, args, args_to_save):
@@ -138,7 +140,7 @@ def update_mol_fitness_db(conn, fitness_list):
 #     conn.commit()
 
 
-def update_pdbqt_contribution_db(conn, pdbqt_contribution_list):
+def update_pdbqt_contrib_db(conn, pdbqt_contrib_list):
     cur = conn.cursor()
     cur.executemany(f"""UPDATE mols
                             SET
@@ -148,8 +150,8 @@ def update_pdbqt_contribution_db(conn, pdbqt_contribution_list):
                                 protected_contrib_ele = ?
                             WHERE
                                 id = ?
-                             """, pdbqt_contribution_list)
-    # for mol_id, pdbqt_contribution, mol_atom_contributions_dict, protected_smi_atom_canon_ids, protected_smi_ele_list in pdbqt_contribution_list:
+                             """, pdbqt_contrib_list)
+    # for mol_id, pdbqt_contribution, mol_atom_contributions_dict, protected_smi_atom_canon_ids, protected_smi_ele_list in pdbqt_contrib_list:
     #     conn.execute(f"""UPDATE mols
     #                         SET
     #                             pdbqt_contribution = ?,
@@ -160,6 +162,7 @@ def update_pdbqt_contribution_db(conn, pdbqt_contribution_list):
     #                             id = ?
     #                          """, (pdbqt_contribution, str(mol_atom_contributions_dict), str(protected_smi_atom_canon_ids), str(protected_smi_ele_list), mol_id))
     conn.commit()
+    cur.close()
 
 
 def insert_starting_structures_to_db(fname, db_fname, prefix):
@@ -224,17 +227,20 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
     eadb.insert_db(db_fname, data=data, cols=cols)
     return make_docking
 
+def _calculate_rmsd(mol_parent_tuple):
+    mol, parent_mol = mol_parent_tuple
+    return calculate_rmsd(mol=mol, parent_mol=parent_mol)
 
 def calculate_rmsd(mol, parent_mol):
     if mol is None or parent_mol is None:
-        return
+        return None
 
     mol_id = mol.GetProp('_Name')
     rms = get_rmsd(mol, parent_mol)
     return rms, mol_id
 
 
-def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1):
+def update_db(conn, pool, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1):
     """
     Post-process all docked molecules from an individual iteration.
     Calculate rmsd of a molecule to a parent mol. Insert rmsd in output db.
@@ -266,11 +272,19 @@ def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1
     parent_mols = {m.GetProp('_Name'): m for m in parent_mols}
 
     rmsd_values = []
-    with Pool(min(len(mols), ncpu*10)) as p:
-        for rms_res in p.starmap(calculate_rmsd,
-                                 [(m, parent_mols.get(parent_ids.get(m.GetProp('_Name'), None), None)) for m in mols]):
-            if rms_res:
-                rmsd_values.append(rms_res)
+    logging.debug('start rmsd calculation')
+    s = time.time()
+    # with Pool(min(len(mols), ncpu*3)) as pool:
+    #     logging.debug(f'rmsd init pool: {round(time.time()-s, 3)} s')
+    for rms_res in pool.imap_unordered(_calculate_rmsd,
+                             [(m, parent_mols.get(parent_ids.get(m.GetProp('_Name'), None), None)) for m in mols],
+                             #chunksize=1
+                             ):
+        if rms_res:
+            rmsd_values.append(rms_res)
+    logging.debug('end rmsd calculation')
+
+    pool = None
 
     cur.executemany("""UPDATE mols
                        SET 
@@ -284,6 +298,7 @@ def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1
     # update plif
     if plif_ref is not None:
         plif_sim_list = []
+        logging.debug('start prolif calculation')
         with Pool(ncpu) as pool:
             try:
                 ref_df = pd.DataFrame(data={item: True for item in plif_ref}, index=['reference'])
@@ -293,6 +308,7 @@ def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1
                     plif_sim_list.append((sim, mol_id))
             finally:
                 pass
+        logging.debug('end prolif calculation')
 
         cur.executemany(f"""UPDATE mols
                            SET 
@@ -301,6 +317,8 @@ def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1
                                id = ?
                         """, plif_sim_list)
         conn.commit()
+
+    cur.close()
 
 
 def calc_properties(mol):
@@ -311,6 +329,12 @@ def calc_properties(mol):
     tpsa = round(CalcTPSA(mol), 2)
     return mw, rtb, logp, qed, tpsa
 
+def calc_properties_for_filter(mol):
+    mw = round(MolWt(mol), 2)
+    rtb = calc_rtb(mol)
+    logp = round(MolLogP(mol), 2)
+    tpsa = round(CalcTPSA(mol), 2)
+    return mw, rtb, logp, tpsa
 
 def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_logp, max_tpsa, prefix, maxIsomers=32):
     """
@@ -440,20 +464,20 @@ def get_last_iter_from_db(db_fname):
         return res + 1
 
 
-def check_any_molblock_isnull(dbname):
-    conn = sqlite3.connect(dbname)
-    cur = conn.cursor()
-    cur.execute("SELECT COUNT(*) FROM mols WHERE mol_block IS NULL")
-    result = cur.fetchone()[0]
-    if result == 0:
-        return False
-    else:
-        return True
+# def check_any_molblock_isnull(dbname):
+#     conn = sqlite3.connect(dbname)
+#     cur = conn.cursor()
+#     cur.execute("SELECT COUNT(*) FROM mols WHERE mol_block IS NULL")
+#     result = cur.fetchone()[0]
+#     if result == 0:
+#         return False
+#     else:
+#         return True
 
 
 # GenCrem
 
-def restore_populations_fromdb(conn):
+def restore_populations_fromdb(conn, return_duplicates=True):
     """
 
     :return:
@@ -479,11 +503,17 @@ def restore_populations_fromdb(conn):
         population = Population(chromosomes, n=n_population)
         current_replicas_populations.append(population)
 
-        smi_uniq_pool_per_population[n_population] = set(all_generated_smi)
+        if not return_duplicates:
+            smi_uniq_pool_per_population[n_population] = set(all_generated_smi)
+        else:
+            smi_uniq_pool_per_population[n_population] = set()
 
     n_mol = len(list(cur.execute("SELECT id FROM mols WHERE parent_id IS NOT NULL")))
 
-    return current_replicas_populations, smi_uniq_pool_per_population, n_mol
+    initial_mol_smis = list(chain.from_iterable(list(cur.execute("SELECT smi FROM mols WHERE parent_id IS NULL"))))
+
+    cur.close()
+    return current_replicas_populations, smi_uniq_pool_per_population, initial_mol_smis, n_mol
 
 
 def insert_random_starting_structures_to_db(conn, fname, out_dbname, prefix):
@@ -506,8 +536,8 @@ def insert_random_starting_structures_to_db(conn, fname, out_dbname, prefix):
                              WHERE
                                  parent_id is NULL
                           """)
-    cur.close()
     conn.commit()
+    cur.close()
     return make_docking
 
 
@@ -524,6 +554,7 @@ def log_last_iteration_to_db(conn, current_replicas_populations):
         cur.execute(
             f"""INSERT OR REPLACE INTO zgenetic_iteration (population_id, population_set) VAlUES({population.n},'{smi_list}')""")
     conn.commit()
+    cur.close()
 
 
 def log_population_info_to_db(conn, current_replicas_populations, n_iteration):
@@ -548,7 +579,7 @@ def log_population_info_to_db(conn, current_replicas_populations, n_iteration):
     cur.close()
 
 
-def get_mol_from_db(conn, id_list, id_term='smi', add_sql=None):
+def get_mol_from_db(id_list, id_term='smi', add_sql=None, conn=None, db_fname=None):
     """
     Return list of Mol with properties of corresponding smiles
     :param conn
@@ -557,7 +588,12 @@ def get_mol_from_db(conn, id_list, id_term='smi', add_sql=None):
     :param add_sql:
     :return: list of RDKit molecules read from DB
     """
-    cur = conn.cursor()
+    if conn is not None:
+        cur = conn.cursor()
+        _conn = None
+    else:
+        _conn = sqlite3.connect(db_fname, uri=True, isolation_level='DEFERRED')
+        cur = _conn.cursor()
     sql = (f'SELECT id, smi, protected_user_canon_ids, mw, mol_fitness, docking_score,'
            f' mol_atom_contribution_map, protected_contrib_canon_ids, mol_block FROM mols WHERE {id_term} IN ({",".join("?" * len(id_list))})')
     if isinstance(add_sql, str) and add_sql:
@@ -569,8 +605,10 @@ def get_mol_from_db(conn, id_list, id_term='smi', add_sql=None):
         if not m:
             logging.warning(f'Molecule {items[1]} cannot be converted to mol object.')
             continue
+
         # Chem.AssignStereochemistryFrom3D(m)
         m = Chem.AddHs(m)
+
         m.SetProp('_Name', items[0])
         m.SetProp('__smi', items[1])
         m.SetDoubleProp('__mw', float(items[3]))
@@ -584,6 +622,7 @@ def get_mol_from_db(conn, id_list, id_term='smi', add_sql=None):
             m.SetProp('_mol_atom_contrib', items[6])
         if items[7] is not None:
             m.SetProp('_protected_contrib_canon_ids', items[7])
+
         # if items[8] is not None:
         #     m.SetProp('_mol_block', items[8])
         # atom_contributions_list = eval(items[6])
@@ -591,9 +630,12 @@ def get_mol_from_db(conn, id_list, id_term='smi', add_sql=None):
         #     mol=m, atom_contrib_list=atom_contributions_list,
         #     scoring=dock_scoring)
         # mol.SetProp('_protected_contrib_atoms', str(protected_contrib_atoms))
-        m.SetIntProp('_lifetime', 0)
+        m.SetIntProp('__lifetime', 0)
+        m.SetDoubleProp('__ETA_mut', 0)
         mols.append(m)
-
+    cur.close()
+    if _conn:
+        _conn.close()
     return mols
 
 
@@ -622,7 +664,7 @@ def check_insert_data_for_duplicates_in_db(conn, data, n_mol, n_iteration):
     :param n_iteration:
     :return: list of data without duplicates, new n_mol
     """
-    new_smi_list = [i[2] for i in data]
+    new_smi_list = [i[2] for i in data if i]
     # data_in_db = self.get_terms_for_smi(new_smi_list, terms=['id', 'smi'])
     data_in_db = get_terms_for_smi(conn=conn, smi_list=new_smi_list, terms=['smi'])
     smi_list_in_db = [i[0] for i in data_in_db]
