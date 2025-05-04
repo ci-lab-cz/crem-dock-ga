@@ -997,14 +997,6 @@ def fitness_func(chromosomes):
     # save gene_fitness to mol_to_mutate_withHs.__g_fitness and to db
     # multiply, square
 
-    def calc_median_diversity(mols):
-        fps = [AllChem.GetMorganFingerprint(m, 2) for m in mols]
-        sim_values = []
-        for n in range(len(fps) - 1):
-            sim_values.extend(DataStructs.BulkTanimotoSimilarity(fps[n], fps[n + 1:]))
-        diversity_values = [1 - i for i in sim_values]
-        return round(np.median(diversity_values), 3)
-
     # median_fitness_genes = np.median([float(i.GetProp('_mol_fitness)) for i in chromosomes])
     mean_fitness_genes = np.mean([float(i.GetProp('_mol_fitness')) for i in chromosomes])
     # median_diversity = calc_median_diversity(chromosomes)
@@ -1079,14 +1071,21 @@ def main():
     parser2.add_argument('--mutation_rate', type=float, default=0.7, required=False,
                          help='Rate of mutation operation')
     parser2.add_argument('--elitism', action='store_true', default=False,
-                         help='Conserve the best fitted chromosome to the new replicas_populations')
+                         help='Conserve the best fitted molecule to the new replicas_populations')
     # parser.add_argument('--gene_len', type=int, default=20, required=False,
     #                     help='Mutation: maximum length of each gene')
     parser2.add_argument('--minimize_fitness', action='store_true', default=False,
                          help='To minimize fitness. Default: to maximise')
+    parser2.add_argument('--max_lifetime', default=20, type=int,
+                         help='To prevent population stagnation restart molecule to the initial molecule '
+                              'if molecule stays for 20 generations in a row.')
+    parser2.add_argument('--mode', default='parallel', choices=['parallel', 'survival'],
+                         help='GenCrem optimization mode')
     parser.add_argument('--no_duplicates', action='store_true',
-                        default=False, help='Do not allow generating duplicates candidates which were already generated')
-
+                        default=False,
+                        help='Do not allow generating duplicates candidates which were already generated')
+    parser.add_argument('--no_contrib', action='store_true',
+                        default=False, help='Do not use atom contribution')
 
     parser3 = parser.add_argument_group('Additional molecule parameters')
     parser3.add_argument('--rmsd', type=float, default=None, required=False,
@@ -1214,7 +1213,10 @@ def main():
                          dock_program=args.program,
                          fitness_chromosome_function=fitness_gene,
                          fitness_population_function=fitness_func,
-                         return_duplicates = not args.no_duplicates
+                         return_duplicates=not args.no_duplicates,
+                         max_lifetime=args.max_lifetime,
+                         gen_mode=args.mode,
+                         no_contrib=args.no_contrib
                          )
 
     # gen_params = dict(vars(g))
