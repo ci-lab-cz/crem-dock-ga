@@ -1,5 +1,5 @@
 ## Dependency
-* **Python (>=3.9)**
+* **Python (>=3.11)**
 * **RDKit**  
 * **AutoDock Vina**
 * **Meeko**
@@ -10,26 +10,19 @@
 
 ## Installation
 ```
-conda create -n vina
-conda activate vina
+conda create -n gencrem
+conda activate gencrem
 ```
 
-Install dependencies from conda
+Install dependencies from easydock
+
 ```
-conda install -c conda-forge python=3.9 numpy rdkit dask distributed scipy scikit-learn
+easydock dev [https://github.com/ci-lab-cz/easydock/tree/dev]
 ```
 
-Install dependencies from pip and github
 ```
-pip install vina easydock crem meeko
+pip install crem 
 ```
-
-Install ProLIF with corrected SMARTS patterns
-```
-conda install -c conda-forge prolif=1.1.0
-pip install prolif==1.1.0
-```
-
 ## Usage
 
 > [!CAUTION] 
@@ -37,7 +30,7 @@ Input SDF should not contain hydrogens or hydrogens should be listed after heavy
 
 ### Usage Example
 ```
-mutation.py -i starting_fragments.smi -o output.db -d replacements_sa2_f5.db  --protein_h protein_H.pdb --config config.yml --population_size 5 --gene_len 5 --min_atoms 1 --max_atoms 10 --seed 1024  --mutation_probability 1 --n_iteration 10 --rmsd 2
+gencrem.py -i starting_fragments.smi -o output.db -d replacements_sa2_f5.db  --protein_h protein_H.pdb --config config.yml --population_size 5 --max_atoms 10 --seed 1024  --mutation_probability 1 --n_iteration 10
 
 ```
 
