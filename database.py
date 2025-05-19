@@ -240,7 +240,7 @@ def calculate_rmsd(mol, parent_mol):
     return rms, mol_id
 
 
-def update_db(conn, pool, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1):
+def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1, pool=None):
     """
     Post-process all docked molecules from an individual iteration.
     Calculate rmsd of a molecule to a parent mol. Insert rmsd in output db.
@@ -511,9 +511,10 @@ def restore_populations_fromdb(conn, return_duplicates=True):
     n_mol = len(list(cur.execute("SELECT id FROM mols WHERE parent_id IS NOT NULL")))
 
     initial_mol_smis = list(chain.from_iterable(list(cur.execute("SELECT smi FROM mols WHERE parent_id IS NULL"))))
+    initial_mols_list = get_mol_from_db(conn=conn, id_list=initial_mol_smis, id_term='smi')
 
     cur.close()
-    return current_replicas_populations, smi_uniq_pool_per_population, initial_mol_smis, n_mol
+    return current_replicas_populations, smi_uniq_pool_per_population, initial_mols_list, n_mol
 
 
 def insert_random_starting_structures_to_db(conn, fname, out_dbname, prefix):
@@ -613,9 +614,9 @@ def get_mol_from_db(id_list, id_term='smi', add_sql=None, conn=None, db_fname=No
         m.SetProp('__smi', items[1])
         m.SetDoubleProp('__mw', float(items[3]))
         if items[4] is not None:
-            m.SetDoubleProp('_mol_fitness', float(items[4]))
+            m.SetDoubleProp('_mol_fitness', round(float(items[4]), 3))
         if items[5] is not None:
-            m.SetDoubleProp('_docking_score', float(items[5]))
+            m.SetDoubleProp('_docking_score', round(float(items[5]), 3))
         if items[2] is not None:
             m.SetProp('protected_user_canon_ids', items[2])
         if items[6] is not None:
