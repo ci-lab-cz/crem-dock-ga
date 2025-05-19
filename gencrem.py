@@ -1020,7 +1020,7 @@ class Population(object):
         return repr((self.fitness, self.chromosomes))
 
 
-def logistic_func(x, k, midpoint, not_return_zero=False):
+def logistic_func(x, k, midpoint):
     """
     sigmoid activation function
     :param x:
@@ -1030,11 +1030,7 @@ def logistic_func(x, k, midpoint, not_return_zero=False):
     :return: sigmoid(x)
     """
     y = round(1 / (1 + math.exp(-k * (x - midpoint))), 3)
-
-    if not_return_zero and y <= 0:
-        return 0.0000001
-    else:
-        return y
+    return y
 
 
 # def get_optimal_curve_rate(x_worst, x_best, midpoint, max_activation_value=0.9):
@@ -1103,15 +1099,25 @@ def fitness_gene(terms, dynamic_sigmoid_param_dict, cutoff=None):
     values_scaled = []
     for term_key, value in terms.items():
         if cutoff and term_key in cutoff:
-            if dynamic_sigmoid_param_dict['curve_rate'][term_key] > 0 and value < cutoff[term_key]:
+            if dynamic_sigmoid_param_dict[term_key]['curve_rate'] > 0 and value < cutoff[term_key]:
                 return -100
-            if dynamic_sigmoid_param_dict['curve_rate'][term_key] < 0 and value > cutoff[term_key]:
+            if dynamic_sigmoid_param_dict[term_key]['curve_rate'] < 0 and value > cutoff[term_key]:
                 return -100
 
-        value_scaled = logistic_func(value,
-                                     k=dynamic_sigmoid_param_dict['curve_rate'][term_key],
-                                     midpoint=dynamic_sigmoid_param_dict['midpoint'][term_key],
-                                     not_return_zero=True)
+        # if term_key == 'docking_score':
+            # value_scaled = max(piecewise_asym_sigmoid(s=value,
+            #                 mu1=dynamic_sigmoid_param_dict['docking_score']['mu1'],
+            #                 mu2=dynamic_sigmoid_param_dict['docking_score']['mu2'],
+            #                 tau1=dynamic_sigmoid_param_dict['docking_score']['tau1'],
+            #                 tau2=dynamic_sigmoid_param_dict['docking_score']['tau2'],
+            #                 score_best=dynamic_sigmoid_param_dict['docking_score']['score_best'],
+            #                 score_node=dynamic_sigmoid_param_dict['docking_score']['score_node'],
+            #                 score_worst=dynamic_sigmoid_param_dict['docking_score']['score_worst'],
+            #                 sign=dynamic_sigmoid_param_dict['docking_score']['sign']),  0.0000001)
+        # else:
+        value_scaled = max(logistic_func(value,
+                                         k=dynamic_sigmoid_param_dict[term_key]['curve_rate'],
+                                         midpoint=dynamic_sigmoid_param_dict[term_key]['midpoint']), 0.0000001)
         values_scaled.append(value_scaled)
         if term_key == 'docking_score' and len(terms) > 1:
             values_scaled.append(value_scaled)
@@ -1378,7 +1384,7 @@ def main():
                          )
 
     # gen_params = dict(vars(g))
-    # for rm_atrr in ['dask_client', 'smi_uniq_pool_per_population', 'db_access', 'random',
+    # for rm_atrr in ['dask_client', 'smi_uniq_pool_per_population', 'db_access', 'random_object',
     #                 'n_mol', 'fitness_population_function', 'fitness_chromosome_function']:
     #     del gen_params[rm_atrr]
     #

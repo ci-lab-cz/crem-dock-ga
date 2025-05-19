@@ -436,12 +436,32 @@ def mutate_molecule(mol_to_mutate_withHs, n_iteration,
     for duplicated_smi in duplicate_smi_list:
         yield duplicated_smi, []
 
+def reset_mol_by_lifetime(random_object, initial_mols_list):
+    initial_mol = Chem.Mol(random_object.choice(initial_mols_list, size=1, replace=False)[0])
+    initial_mol.SetIntProp('__lifetime', 0)
+    return initial_mol
+
+def check_and_reset_mol_if_lifetime(mol, initial_mols_list, max_lifetime, random_object):
+    lifetime = mol.GetIntProp('__lifetime')
+    smi = mol.GetProp('__smi')
+    if lifetime >= max_lifetime:
+        init_mol = reset_mol_by_lifetime(random_object=random_object,
+                                         initial_mols_list=initial_mols_list)
+        if init_mol and init_mol.GetProp('__smi') != smi:  # don't change restart mol if it stacked
+            logging.debug(f"Restart molecule: {mol.GetProp('_Name')} {smi} "
+                          f"Mol exceed max_lifetime value: {lifetime} "
+                          # f"term: {round(mol.GetDoubleProp('_mol_fitness'), 3)} "
+                          f"docking score: {mol.GetDoubleProp('_docking_score')} ")
+            return init_mol
+    mol.SetIntProp('__lifetime', lifetime + 1)
+    return mol
+
 
 def accept_mutation(conn, current_replicas_populations, T_overall,
-                    population_size, ev_term='mol_fitness', scoring='vina',
+                    population_size, scoring='vina',
                     max_lifetime=20, mode='parallel', random_object=None,
-                    initial_mol_smis=None, elitism=True,
-                    return_duplicates=True,
+                    initial_mols_list=None, elitism=True, n_mol_fitness_terms=0,
+                    return_duplicates=True, pool=None, norm_func='softmax',
                     verbose=True):
     """
     rather accept good mutations than bad using acceptance criterion
@@ -455,7 +475,7 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
     :param max_lifetime:
     :param mode: survival or parallel
     :param random_object:
-    :param initial_mol_smis:
+    :param initial_mols_list:
     :param verbose:
     :return:
     """
@@ -466,42 +486,45 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
         # tend to have duplicates
         for n in range(len(current_replicas_populations)):
             population = current_replicas_populations[n]
-            parents_mols, children_smi_list = [], []
+            parents_mols, children_smi_list, unique_smi = [], [], set()
             for mutation_position, child_smi in population.mutation:
+                parent_smi = population.chromosomes[mutation_position].GetProp('__smi')
+                if not return_duplicates:
+                    if parent_smi in unique_smi:
+                        continue
+                    else:
+                        unique_smi.update(parent_smi)
                 parents_mols.append(population.chromosomes[mutation_position])
                 if child_smi:
+                    if not return_duplicates:
+                        if child_smi in unique_smi:
+                            continue
+                        else:
+                            unique_smi.update(child_smi)
+
                     children_smi_list.append(child_smi)
 
             children_mols = database.get_mol_from_db(conn=conn, id_list=children_smi_list, id_term='smi')
 
             # median_tanimoto = molecules.calc_median_diversity(parents_mols)
 
-            parents_and_offset_list = parents_mols + children_mols
+            parents_and_children_list = parents_mols + children_mols
 
-            if not return_duplicates:
-                unique_smi = list(set([m.GetProp('__smi') for m in parents_mols] + children_smi_list))
-                if len(unique_smi) < len(parents_and_offset_list):
-                    diff = len(parents_and_offset_list) - len(unique_smi)
-                    logging.debug(f'Duplicated molecules in the population {n}: {diff} mols. Select unique only')
-                    unique_smi_list, new_parents_and_offset_list  = [], []
-                    for m in parents_and_offset_list:
-                        smi = m.GetProp('__smi')
-                        if smi not in unique_smi_list:
-                            unique_smi_list.append(smi)
-                            new_parents_and_offset_list.append(m)
+            # recalculate fitness by dynamic docking score scaling
+            mols_with_fitness = dynamic_fitness.calculate_full_fitness(
+                parents_and_children_list=parents_and_children_list,
+                n_mol_fitness_terms=n_mol_fitness_terms,
+                scoring=scoring, pool=pool, norm_func=norm_func)
 
-                    if len(new_parents_and_offset_list) < population_size:
-                        diff = population_size - len(new_parents_and_offset_list)
-                        logging.debug(f'Not enough unique candidates. Add random duplicate mols: {diff} to population')
-                        dupl_rand_mols = random_object.sample(new_parents_and_offset_list, diff)
-                        new_parents_and_offset_list.extend(dupl_rand_mols)
-
-                    parents_and_offset_list = new_parents_and_offset_list
+            if len(mols_with_fitness) < population_size:
+                diff = population_size - len(mols_with_fitness)
+                logging.debug(f'Not enough unique candidates. Add random duplicate mols: {diff} to population')
+                dupl_rand_mols_with_fitness = list(random_object.choice(mols_with_fitness, size=diff, replace=False))
+                mols_with_fitness.extend(dupl_rand_mols_with_fitness)
 
             median_lifetime = np.median([i.GetIntProp('__lifetime') for i in parents_mols])
             logging.debug(f'median lifetime: {median_lifetime}')
-            mols_with_docking_scores = np.array(
-                [[m, round(m.GetDoubleProp('_docking_score'), 3)] for m in parents_and_offset_list if m.HasProp('_docking_score')])
+
             # parents_offset_smilist = [i.GetProp('__smi') for i in parents_offset_list]
 
             # offset_id_fitness_list = np.array(database.get_terms_for_smi(conn=conn, smi_list=offset_smi_list,
@@ -523,26 +546,32 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
             new_chromosomes_mols = []
             best_score = None
             if elitism:
-                reverse = True if scoring == 'gnina' else False
-                mols_with_docking_scores = np.array(
-                    sorted(mols_with_docking_scores, key=lambda x: x[1], reverse=reverse))
-                best_mol_candidate, best_mol_score = mols_with_docking_scores[0]
+                # reverse = True if scoring == 'gnina' else False
+                mols_with_fitness = np.array(
+                    sorted(mols_with_fitness, key=lambda x: x[1], reverse=True))
+                _mols_dock = [round(m.GetDoubleProp("_docking_score"), 3) for m in mols_with_fitness[:, 0]]
+                best_mol_candidate, best_mol_score = mols_with_fitness[0]
                 logging.info(
                     f'Use elitism: save best fitted candidate: {best_mol_candidate.GetProp("_Name")} {best_mol_score} '
-                    f'from {max(mols_with_docking_scores[:, 1])} to {min(mols_with_docking_scores[:, 1])}')
-                # breakpoint()
+                    f'with docking score {round(best_mol_candidate.GetDoubleProp("_docking_score"), 3)} '
+                    f'from {max(_mols_dock)} to {min(_mols_dock)} and '
+                    f'from {max(mols_with_fitness[:, 1])} to {min(mols_with_fitness[:, 1])}'
+                )
                 new_chromosomes_mols.append(best_mol_candidate)
-                mols_with_docking_scores = mols_with_docking_scores[1:]
+                mols_with_fitness = mols_with_fitness[1:]
                 population_size -= 1
                 best_score = best_mol_score
 
-            if scoring == 'gnina':
-                probs = dynamic_fitness.softmax_gnina(mols_with_docking_scores[:, 1], alpha=1, best_score=best_score)
+            if round(sum(mols_with_fitness[:, 1]), 3) != 1:
+                probs = np.array(mols_with_fitness[:, 1] / sum(mols_with_fitness[:, 1])).astype(float)
             else:
-                probs = dynamic_fitness.softmax_vina(mols_with_docking_scores[:, 1], alpha=1, best_score=best_score)
+                probs = mols_with_fitness[:, 1]
 
-            logging.debug(f'survival scores:{mols_with_docking_scores[:, 1]} probs: {probs} best_score: {best_score}')
-            selected_idxs = np.random.choice(range(len(mols_with_docking_scores)), size=population_size,
+            logging.debug(f'survival dock_scores:{[round(m.GetDoubleProp("_docking_score"), 3) for m in mols_with_fitness[:, 0]]} '
+                          f'scores:{mols_with_fitness[:, 1]} '
+                          f'probs: {probs} '
+                          f'best_mol_score: {best_score} ')
+            selected_idxs = random_object.choice(range(len(mols_with_fitness)), size=population_size,
                                              replace=False, p=probs)
             selected_mols = mols_with_docking_scores[selected_idxs, 0]
             new_chromosomes_mols.extend(selected_mols)
@@ -557,99 +586,76 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
     else:
         for n in range(len(current_replicas_populations)):
             population = current_replicas_populations[n]
+            parents_smi_list, children_smi_list = [], []
+            for mutation_position, child_smi in population.mutation:
+                parents_smi_list.append(population.chromosomes[mutation_position].GetProp('__smi'))
+                if child_smi:
+                    children_smi_list.append(child_smi)
+
+            # parents_mols = population.chromosomes[population.mutation[:, 0]]
+            # children_smi_list = set(population.chromosomes[population.mutation[:, 1]])
+            # children_mols = database.get_mol_from_db(conn=conn, id_list=list(set(parents_smi_list+children_smi_list)), id_term='smi')
+            parents_and_children_smilist = list(set(parents_smi_list+children_smi_list))
+            parents_and_children_list = database.get_mol_from_db(conn=conn, id_list=parents_and_children_smilist, id_term='smi')
+            mols_with_fitness = dynamic_fitness.calculate_full_fitness(
+                parents_and_children_list=parents_and_children_list,
+                n_mol_fitness_terms=n_mol_fitness_terms,
+                scoring=scoring, pool=pool, norm_func=norm_func)
+            # breakpoint()
+            if  round(sum(mols_with_fitness[:,1]), 3) == 1:
+                activation_scale_value = 100
+            else:
+                activation_scale_value = 10
+
+            smi_dict_with_fitness = {m.GetProp('__smi'): round(fitness_score, 3) for m, fitness_score in mols_with_fitness}
+            mol_dict = {m.GetProp('__smi'): m for m, _ in mols_with_fitness}
+
+            # debug purpose
+            _mols_with_fitness_debug = np.array(sorted(mols_with_fitness, key=lambda x: x[1], reverse=True))
+            _ds = [round(i.GetDoubleProp('_docking_score'), 3) for i in _mols_with_fitness_debug[:, 0]]
+            _fitness = _mols_with_fitness_debug[:, 1]
+            logging.debug(f'docking_scores: {_ds} '
+                          f'fitness: {_fitness} '
+                          f'scaled fitness: {activation_scale_value*_fitness}'
+                          f' best fitted candidate: {_fitness[0]}, {_ds[0]}')
+
             for mutation_position, mutation_smi in population.mutation:
-                mol = population.chromosomes[mutation_position]
-                mol_smi = mol.GetProp('__smi')
+                parent_mol = population.chromosomes[mutation_position]
+                parent_smi = parent_mol.GetProp('__smi')
 
-                if mol_smi == mutation_smi:
-                    logging.debug('Mutation to the same molecule')
-                    continue
-
-                if mol.HasProp('__lifetime'):
-                    lifetime = mol.GetIntProp('__lifetime')
+                if parent_mol.HasProp('__lifetime'):
+                    lifetime = parent_mol.GetIntProp('__lifetime')
                 else:
                     logging.debug('No lifetime prop')
-                    mol.SetIntProp('__lifetime', 0)
+                    parent_mol.SetIntProp('__lifetime', 0)
                     lifetime = 0
-
                 # if lifetime >= max_lifetime-3:  # mol stack or initial mol stack
-                if lifetime >= 10:
-                    activation_func = np.exp2
-                else:
-                    activation_func = np.exp
-
-                mutation_mol_fromdb = database.get_mol_from_db(conn=conn, id_list=[mutation_smi],
-                                                               id_term='smi')
-                if mutation_mol_fromdb:
-                    mutation = mutation_mol_fromdb[0]
-                else:
-                    logging.debug(
-                        f'Cannot read new mutation from db: {mutation_mol_fromdb} {mutation_smi}.')
-                    continue
-
-                terms = dict(database.get_terms_for_smi(conn=conn, smi_list=[mol_smi, mutation_smi],
-                                                        terms=['smi', ev_term]))
-                # if ev_term == 'docking_score':
-                #     terms = {i.GetProp('__smi'): i.GetProp('_docking_score') for i in [mol, mutation]}
+                # if lifetime >= 10:
+                #     activation_func = np.exp2
                 # else:
-                #     terms = {i.GetProp('__smi'): i.GetProp('_mol_fitness') for i in [mol, mutation]}
+                activation_func = np.exp
 
-                if terms[mutation_smi] is None:
+                if parent_smi == mutation_smi:
+                    logging.debug('Mutation to the same molecule')
+                    continue
+                if mutation_smi not in smi_dict_with_fitness:
+                    logging.debug(f'Cannot read new mutation from db: {mutation_smi}')
+                    continue
+                if smi_dict_with_fitness[mutation_smi] < 0:
                     continue
 
-                if ev_term == 'mol_fitness' and float(terms[mutation_smi]) < 0:
-                    continue
-
-                # logging.debug(f'Change lifetime for {mol.GetProp("_Name")} {mol_smi} from {lifetime} to {lifetime+1}')
-                mol.SetIntProp('__lifetime', lifetime + 1)
-
-                diff = -100
-                if ev_term == 'mol_fitness':
-                    # avoid all much lower docking scores differences start to be neglected
-                    if float(terms[mol_smi]) < 0.1 and float(terms[mutation_smi]) < 0.1:
-                        # mol_fitness cannot distinguish better molecule
-                        # logging.debug(f'mol_fitness of both candidates (Mol {mutated_member.GetProp("_Name")} and Mutation {mutation.GetProp("_Name")}) is below 0.1.'
-                        #      f' Use docking_score for ranking instead')
-                        activation_func = np.exp2
-                        terms = dict(database.get_terms_for_smi(conn=conn,
-                                                                smi_list=[mol_smi, mutation_smi],
-                                                                terms=['smi', 'docking_score']))
-                        if scoring == 'gnina':
-                            # TODO translate from 0 to 1
-                            diff = round(
-                                float(terms[mutation_smi]) - float(terms[mol_smi]),
-                                1) + 0.1
-                        else:
-                            diff = round(
-                                float(terms[mol_smi]) - float(terms[mutation_smi]),
-                                1) + 0.1
-
-                    else:  # mol_fitness can distinguish better molecule
-                        diff = round(float(terms[mutation_smi]) - float(terms[mol_smi]), 3)
-
-                if ev_term == 'docking_score':
-                    if scoring == 'gnina':
-                        diff = round(
-                            float(terms[mutation_smi]) - float(terms[mol_smi]), 1)
-                    else:
-                        diff = round(
-                            float(terms[mol_smi]) - float(terms[mutation_smi]), 1)
-                    if diff <= -1:
-                        continue
-
+                diff = round(float(smi_dict_with_fitness[mutation_smi]) - float(smi_dict_with_fitness[parent_smi]), 3)
                 random_value = random_object.random()
-
-                if diff > 0 or random_value < activation_func(10 * diff):
-                    if verbose:
-                        logging.debug(f'Accepted mutation activation value:\n. '
-                                      f'diff={diff}. from {terms[mol_smi]} to {terms[mutation_smi]} '
-                                      f'from {mol.GetProp("_Name")} to {mutation.GetProp("_Name")} '
-                                      f'{lifetime} '
-                                      f'{activation_func} '
-                                      f'random_value: {random_value} '
-                                      f'activation_value: {activation_func(10 * diff)}')
-
-                    current_replicas_populations[n].chromosomes[mutation_position] = mutation
+                if diff > 0 or random_value < activation_func(activation_scale_value * diff):
+                    logging.debug(f'Accepted mutation activation value:\n. '
+                                                  f'diff={diff}. from {smi_dict_with_fitness[parent_smi]} to {smi_dict_with_fitness[mutation_smi]} '
+                                                  f'from {parent_mol.GetProp("_docking_score")} to {mol_dict[mutation_smi].GetProp("_docking_score")} '
+                                                  f'from {parent_mol.GetProp("_Name")} to {mol_dict[mutation_smi].GetProp("_Name")}'
+                                                  f'{lifetime} '
+                                                  f'{activation_func} '
+                                                  f'random_value: {random_value} '
+                                                  f'activation_value: {activation_func(activation_scale_value * diff)}')
+                    current_replicas_populations[n].chromosomes[mutation_position] = mol_dict[mutation_smi]
                 else:
                     if lifetime >= max_lifetime or (
                             mol.GetDoubleProp('_mol_fitness') <= 0.1 and lifetime >= max_lifetime // 2):
