@@ -278,6 +278,9 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
                 break
 
             mutated_smi, data_to_insert_mol = res
+            if (mutated_smi, data_to_insert_mol) in return_res_list:
+                continue
+
             return_res_list.append((mutated_smi, data_to_insert_mol))
             if len(return_res_list) >= return_n_mol:
                 logging.debug(f'mutate mol: return mol for {mol_to_mutate_withHs.GetProp("__smi")} from {n}/{n_attempt} attempt. '
