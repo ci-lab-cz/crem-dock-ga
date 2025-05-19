@@ -147,12 +147,18 @@ def mutate_replicas_populations(db_fname,
     finally:
         conn.close()
 
+
+    n_duplicated_mol = population_size - len(prepared_data_to_db_list_new)
+    duplicated_mol_rate = round(n_duplicated_mol/population_size, 1)
+    logging.info(f'Iteration: {n_iteration}. '
+                 f'duplicated_mol_rate: {duplicated_mol_rate} ')
+
     cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'protected_user_canon_ids',
             'protected_fragment']
     eadb.insert_db(db_fname=db_fname, data=prepared_data_to_db_list_new, cols=cols)
     logging.debug(f'fill new_replicas_population iteration finished:{n_iteration}')
 
-    return new_replicas_population, smi_uniq_pool_per_population, n_mol
+    return new_replicas_population, smi_uniq_pool_per_population, n_mol, duplicated_mol_rate
 
 # @kill_after(50.0, sentinel=None)
 def _mp_mutate_mol_with_smi_uniq_per_population(mol_tuple,

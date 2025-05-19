@@ -186,7 +186,8 @@ class GeneticAlgorithm(object):
         logging.debug(f'Terms to maximize: {self.terms_maximize}')
         logging.debug(f'Terms to minimize: {self.terms_minimize}')
 
-        self.terms = ['docking_score']
+        # self.terms = ['docking_score']
+        self.terms = []
         if plif_list:
             self.terms.append('plif_sim')
         if max_rmsd:
@@ -313,7 +314,8 @@ class GeneticAlgorithm(object):
                 logging.warning('reset pool')
                 self.pool = get_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
 
-        if self.gen_mode =='parallel':
+        # if self.gen_mode =='parallel':
+        if self.terms:
             logging.debug('start update dynamic fitness')
             update_all_fitnesses, self.dynamic_sigmoid_param_dict = dynamic_fitness.update_gene_fitness(
                 db_fname=self.out_dbname,
@@ -324,7 +326,7 @@ class GeneticAlgorithm(object):
                 terms_minimize=self.terms_minimize,
                 terms_maximize=self.terms_maximize,
                 molids=molids, ncpu=self.ncpu,
-                iteration=self.n_iteration, update_db=True if self.gen_mode =='parallel' else False,
+                iteration=self.n_iteration, update_db=True, #if self.gen_mode =='parallel' else False,
                 pool = self.pool
             )
             if update_all_fitnesses:
@@ -354,7 +356,7 @@ class GeneticAlgorithm(object):
         try:
             for population in self.current_replicas_populations:
                 for molecule in population.chromosomes:
-                    if not molecule.HasProp('_mol_fitness') or update:
+                    if (not molecule.HasProp('_mol_fitness') or update) and self.terms:
                         value = database.get_terms_for_smi(conn=conn,
                                                            smi_list=[molecule.GetProp('__smi')],
                                                            terms=['mol_fitness'])[0][0]
@@ -370,11 +372,12 @@ class GeneticAlgorithm(object):
         finally:
             conn.close()
 
-    def calculate_population_fitness(self):
+    def calculate_and_log_population_fitness(self):
         """Calculate the fitness of every member of the given replicas_populations using
         the supplied fitness_population_function.
         """
-        if self.gen_mode == 'parallel':
+        # if self.gen_mode == 'parallel':
+        if self.terms:
             for population in self.current_replicas_populations:
                 population.fitness = self.fitness_population_function(population.chromosomes)
 
@@ -730,7 +733,7 @@ class GeneticAlgorithm(object):
             batch_size = 2500
 
         logging.debug(f'start mutate new replicas_populations. Iteration {self.n_iteration}')
-        new_replicas_population, new_smi_uniq_pool_per_population, n_mol = mutation.mutate_replicas_populations(
+        new_replicas_population, new_smi_uniq_pool_per_population, n_mol, duplicate_mol_iter_rate = mutation.mutate_replicas_populations(
             db_fname=self.out_dbname,
             replicas_populations=self.current_replicas_populations,
             smi_uniq_pool_per_population=self.smi_uniq_pool_per_population,
@@ -743,6 +746,12 @@ class GeneticAlgorithm(object):
             pool=self.pool,
             **kwargs)
         logging.debug(f'finish mutate new replicas_populations. Iteration {self.n_iteration}')
+
+        if self.stop_if_converged and duplicate_mol_iter_rate >= self.convergence_rate:
+            self.duplicate_mol_rate_iter_count += 1
+            logging.warning(f'duplicate_mol_rate_iter_count: {self.duplicate_mol_rate_iter_count}')
+        else:
+            self.duplicate_mol_rate_iter_count = 0
 
         self.current_replicas_populations = new_replicas_population
         self.smi_uniq_pool_per_population = new_smi_uniq_pool_per_population
