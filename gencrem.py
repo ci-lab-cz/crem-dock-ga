@@ -60,6 +60,7 @@ class GeneticAlgorithm(object):
                  mutation_rate=0.7, elitism=True, maximise_fitness=True, population_size=10,
                  protonation=None, plif_list=None, protein_h=None, plif_cutoff=1, prefix=None, dock_program='vina',
                  ncpu=1, return_duplicates=True, max_lifetime=10, gen_mode='parallel',
+                 norm_func = 'softmax', stop_if_converged=False, convergence_rate=0.85,
                  no_contrib=False, verbose=False, seed=None):
         """Instantiate the Genetic Algorithm.
         :type dock_program: gnina or vina
@@ -88,7 +89,12 @@ class GeneticAlgorithm(object):
         # self.accept_func = np.exp2
         self.max_lifetime = max_lifetime
         self.gen_mode = gen_mode
+        self.norm_func = norm_func
         self.elitism = elitism
+
+        self.convergence_rate = convergence_rate
+        self.stop_if_converged = stop_if_converged
+        self.duplicate_mol_rate_iter_count = 0
 
 
         self.tautomerization = tautomerization
@@ -931,6 +937,12 @@ class GeneticAlgorithm(object):
                 logging.info(f'Start iteration: {self.n_iteration}')
                 self.create_next_generation(**kwargs)
                 logging.info(f'Iteration {self.n_iteration} has been completed in {round(time.time() - s, 1)} s')
+                if self.stop_if_converged and self.duplicate_mol_rate_iter_count >= 2:
+                    logging.warning('Run has converged. The stop_if_converged argument is used and '
+                                    f'the duplicate molecules rate for the last 5 iterations '
+                                    f'was more than {self.convergence_rate}. '
+                                    f'Stop run after {self.n_iteration} iterations')
+                    break
                 # self.pool.close()
                 # self.pool.join()
                 # _POOL = None
@@ -1205,11 +1217,21 @@ def main():
                               'if molecule stays for 20 generations in a row.')
     parser2.add_argument('--mode', default='parallel', choices=['parallel', 'survival'],
                          help='GenCrem optimization mode')
-    parser.add_argument('--no_duplicates', action='store_true',
-                        default=False,
+    parser2.add_argument('--norm_func', default='softmax', choices=['softmax', 'piecewise'],
+                         help='GenCrem fitness normalization function')
+    parser2.add_argument('--stop_if_converged', action='store_true', default=False,
+                         help='Stop run when rate of duplicated mols >= 0.85 (this value can be changed via )'
+                              'for the last 5 iterations, '
+                              'which mean that algorithm already explored local space '
+                              'and cannot find more new solutions')
+    parser2.add_argument('--convergence_rate', default=0.85, type=float,
+                         help='Stop run if --stop_if_converged argument is used '
+                              'and rate of duplicate molecules >= --convergence_rate value '
+                              'for 5 last iterations')
+    parser.add_argument('--no_duplicates', action='store_true', default=False,
                         help='Do not allow generating duplicates candidates which were already generated')
-    parser.add_argument('--no_contrib', action='store_true',
-                        default=False, help='Do not use atom contribution')
+    parser.add_argument('--no_contrib', action='store_true', default=False,
+                        help='Do not use atom contribution')
 
     parser3 = parser.add_argument_group('Additional molecule parameters')
     parser3.add_argument('--rmsd', type=float, default=None, required=False,
@@ -1341,7 +1363,10 @@ def main():
                          return_duplicates=not args.no_duplicates,
                          max_lifetime=args.max_lifetime,
                          gen_mode=args.mode,
-                         no_contrib=args.no_contrib
+                         no_contrib=args.no_contrib,
+                         norm_func=args.norm_func,
+                         stop_if_converged=args.stop_if_converged,
+                         convergence_rate=args.convergence_rate
                          )
 
     # gen_params = dict(vars(g))
