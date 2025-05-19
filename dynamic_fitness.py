@@ -33,7 +33,7 @@ def softmax_gnina(scores, alpha=1.0, best_score=None):
         best_score = np.max(scaled)
     exps = np.exp(np.array(scaled-best_score).astype(float))
     return exps / np.sum(exps)
-
+# check zero value
 def softmax(scores, scoring):
     if scoring == 'gnina':
         best_score = max(scores)
@@ -65,7 +65,7 @@ def _piecewise_asym_sigmoid(s, mu1, mu2, tau1, tau2, score_best, score_node,
         raw_worst = 1 / (1 + np.exp(sign * (score_worst - mu2) / tau2))
         scaled_value = (raw - raw_worst) / (raw_node - raw_worst) * 0.5
 
-    return max(scaled_value, 0)
+    return max(scaled_value, 0.0000001)
 
 
 def piecewise_asym_sigmoid(scores, scoring, pool):
