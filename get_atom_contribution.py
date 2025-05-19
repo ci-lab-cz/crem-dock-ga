@@ -96,8 +96,8 @@ def rescore_vina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_compl
     # 'mol_block': mol_block}
 
 
-def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncpu, config, plif_protein_fname,
-                                              dock_scoring):
+def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncpu, config,
+                                              plif_protein_fname, pool, dock_scoring):
     """
 
     :param db_fname:
@@ -111,7 +111,7 @@ def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncp
     population_replicas_smiles = list \
         (set([mol.GetProp('__smi') for population in population_replicas for mol in population.chromosomes]))
 
-    conn = sqlite3.connect(db_fname)
+    conn = sqlite3.connect(db_fname, uri=True, isolation_level='DEFERRED')
     pdbqt_terms_mols_list = []
     try:
         cur = conn.cursor()
@@ -139,11 +139,11 @@ def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncp
     logging.debug('start atom contribution masking calculation')
     masked_pdbqt_with_molid_list = []  # (mol_id, atom_id, pdbqt_with_masked_atom, docking_score_initial)
 
-    with Pool(min(len(pdbqt_terms_mols_list), ncpu * 3)) as p:
-        for res in p.starmap(masking,
-                             [(i[0], i[1], float(i[3])) for i in pdbqt_terms_mols_list]):
-            if res:
-                masked_pdbqt_with_molid_list.extend(res)
+    # with Pool(min(len(pdbqt_terms_mols_list), ncpu * 3)) as p:
+    for res in pool.starmap(masking,
+                         [(i[0], i[1], float(i[3])) for i in pdbqt_terms_mols_list]):
+        if res:
+            masked_pdbqt_with_molid_list.extend(res)
     logging.debug('end atom contribution masking calculation')
     logging.debug('start atom contribution docking calculation')
     atom_contrib_with_molid_dict = {}  # {mol_id: {atom_id: docking_score_diff}}
@@ -169,14 +169,16 @@ def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncp
 
     mol_atom_contribution_res_list = []
 
-    with Pool(min(len(masking_res_list), ncpu * 3)) as p:
-        for res in p.starmap(partial(get_molidx_atom_contribution,
-                                     plif_protein_fname=plif_protein_fname, scoring=dock_scoring),
-                             masking_res_list):
-            if res:
-                mol_atom_contribution_res_list.append(res)
+    # with Pool(min(len(masking_res_list), ncpu * 3)) as p:
+    for res in pool.starmap(partial(get_molidx_atom_contribution,
+                                 plif_protein_fname=plif_protein_fname, scoring=dock_scoring),
+                         masking_res_list):
+        if res:
+            mol_atom_contribution_res_list.append(res)
     logging.debug('end atom contribution from docking calculation')
     logging.debug(f'end atom contribution calculation')
+
+    pool = None
 
     conn = sqlite3.connect(db_fname)
     try:

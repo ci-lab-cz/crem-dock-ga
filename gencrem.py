@@ -769,7 +769,9 @@ class GeneticAlgorithm(object):
                                                                          mode=self.gen_mode,
                                                                          elitism=self.elitism,
                                                                          max_lifetime=self.max_lifetime,
-                                                                         verbose=self.verbose)
+                                                                         verbose=self.verbose,
+                                                                         norm_func=self.norm_func,
+                                                                         pool=self.pool)
             logging.debug(f'accept mutation iteration finished:{self.n_iteration}')
         finally:
             conn.close()
@@ -805,6 +807,7 @@ class GeneticAlgorithm(object):
                                                                population_replicas=self.current_replicas_populations,
                                                                ncpu=self.ncpu, config=self.config,
                                                                plif_protein_fname=self.plif_protein_fname,
+                                                               pool=self.pool,
                                                                dock_scoring=self.dock_scoring)
             logging.debug(f'Finish atom contrib calculation in {round(time.time()-s, 3)} s')
             self.assign_atom_contribution()
@@ -837,6 +840,7 @@ class GeneticAlgorithm(object):
                                                                population_replicas=self.current_replicas_populations,
                                                                ncpu=self.ncpu, config=self.config,
                                                                plif_protein_fname=self.plif_protein_fname,
+                                                               pool = self.pool,
                                                                dock_scoring=self.dock_scoring)
             logging.debug(f'End calculation of atom contribution iteration: {self.n_iteration}')
 
@@ -890,6 +894,7 @@ class GeneticAlgorithm(object):
                                                                    population_replicas=self.current_replicas_populations,
                                                                    ncpu=self.ncpu, config=self.config,
                                                                    plif_protein_fname=self.plif_protein_fname,
+                                                                   pool=self.pool,
                                                                    dock_scoring=self.dock_scoring)
                 self.assign_atom_contribution()
         finally:
