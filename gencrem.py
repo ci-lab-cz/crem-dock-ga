@@ -2,13 +2,12 @@ import argparse
 import logging
 import math
 import os
-import random as rand
 import sqlite3
 import tempfile
 import time
 from functools import partial
 from itertools import chain
-from multiprocessing import Pool
+from multiprocessing import get_context
 from operator import attrgetter
 
 import numpy as np
@@ -34,52 +33,11 @@ from auxiliary import init_worker
 import warnings
 warnings.filterwarnings("ignore", category=UserWarning)
 
-# import multiprocessing, logging; multiprocessing.log_to_stderr(logging.DEBUG)
-
-# class DB:
-#     def __init__(self, prefix, out_dbname):
-#         """
-#
-#         :param prefix:
-#         :param out_dbname:
-#         """
-#         self.prefix = prefix
-#         self.out_dbname = out_dbname
-#         self.conn = None
-#
-#     # def open_db(self):
-#     #     if self.conn is None:
-#     #         self.conn = sqlite3.connect(self.out_dbname, timeout=5)
-#     #
-#     # def close_db(self):
-#     #     if self.conn is not None:
-#     #         self.conn.close()
-#     #         self.conn = None
-#
-
-# _POOL = None
-# def get_pool(ncpu: int):
-#     """
-#     Lazily create (and cache) a global Pool.  Import-heavy libraries
-#     are initialised *once* inside each worker.
-#     """
-#     global _POOL
-#     if _POOL is not None:
-#         logging.debug('Reinit Pool')
-#         _POOL.close()
-#         _POOL.join()
-#         _POOL = None
-#
-#     _POOL = Pool(
-#         processes=ncpu,
-#         maxtasksperchild=500,           # avoid memory leaks
-#         initializer=_worker_init
-#     )
-#
-#     return _POOL
+ctx = get_context("fork")
 
 def get_pool(ncpu: int):
-    return Pool(
+    ctx = get_context("fork")
+    return ctx.Pool(
         processes=ncpu,
         maxtasksperchild=500,           # avoid memory leaks
         initializer=_worker_init
@@ -249,6 +207,10 @@ class GeneticAlgorithm(object):
         """
         Protonate, make docking and update db
         """
+        if self.pool:
+            self.pool.close()
+            self.pool.join()
+            self.pool = None
 
         conn = self.get_conn()
         try:
@@ -312,18 +274,19 @@ class GeneticAlgorithm(object):
                     rescore_mol_dock_func = get_atom_contribution.rescore_vina
 
                 n = 0
-                # with Pool(self.ncpu) as p:
-                for mol_id, res in self.pool.imap_unrodered(partial(rescore_mol_dock_func, config=self.config, ligand_pdbqt_string=False),
-                                             mols, chunksize=1):
-                        n += 1
-                        if res:
-                            eadb.update_db(db_conn=conn, mol_id=mol_id, data=res)
+                with ctx.Pool(self.ncpu) as p:
+                    for mol_id, res in p.imap_unordered(partial(rescore_mol_dock_func, config=self.config, ligand_pdbqt_string=False),
+                                                 mols, chunksize=1):
+                            n += 1
+                            if res:
+                                eadb.update_db(db_conn=conn, mol_id=mol_id, data=res)
 
-                logging.debug(f'iteration {self.n_iteration}, end rescoring docking for {n} mols')
+                    logging.debug(f'iteration {self.n_iteration}, end rescoring docking for {n} mols')
 
             molids = None if not smi_list else [i[0] for i in database.get_terms_for_smi(conn=conn,
                                                                                          smi_list=smi_list, terms=['id'])]
 
+            self.pool = get_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
             logging.debug(f'iteration {self.n_iteration}, Start  DB update, rmsd and plif calculation')
             database.update_db(conn,
                                mol_ids=molids,
@@ -340,6 +303,9 @@ class GeneticAlgorithm(object):
 
         finally:
             conn.close()
+            if self.pool is None:
+                logging.warning('reset pool')
+                self.pool = get_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
 
         if self.gen_mode =='parallel':
             logging.debug('start update dynamic fitness')
