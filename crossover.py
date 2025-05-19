@@ -1,5 +1,7 @@
+import logging
 import os.path
 import sqlite3
+import time
 from functools import partial
 from itertools import chain
 from multiprocessing import Pool
@@ -396,25 +398,33 @@ def create_or_update_crossover_db(mol_list, db_fname_crossover, radius, ncpu):
     ### TODO smi vs mol idxs - neutralization - realign indexes
     contribution_dict = {mol.GetProp('__smi'): eval(mol.GetProp('_mol_atom_contrib'))
     if mol.HasProp('_mol_atom_contrib') else None for mol in mol_list_with_not_0_fitness}
-
+    s = time.time()
     fragment_list = run_fragmentation(mol_list=mol_list_with_not_0_fitness, ncpu=ncpu, radius=radius)
-
+    logging.debug(f'Crossover: run_fragmentation finished in {round(time.time()-s, 2)} s')
     # ('env', 'core_smi', 'num_heavy_atom', 'freq', 'contribution_mean', 'contribution_mean_list')
+    s = time.time()
     fragment_contribution_pddata_new = calculate_fragment_contribution(fragment_data_list=fragment_list,
                                                                        atom_contribution_dict=contribution_dict,
                                                                        ncpu=ncpu)
+    logging.debug(f'Crossover: calculate_fragment_contribution finished in {round(time.time() - s, 2)} s')
 
+    s = time.time()
     fragment_contribution_data_list, unique_pairs_to_update = update_by_existing_contrib_data(
         fragment_contribution_pddata_new,
         db_fname=db_fname_crossover,
         radius=radius)
+    logging.debug(f'Crossover: update_by_existing_contrib_data finished in {round(time.time() - s, 2)} s')
 
+    s = time.time()
     base_data_to_insert, freq_data_to_update, contrib_data_to_insert_and_update = prepare_to_insert_or_update_to_cremdb(
         fragment_contribution_data_list,
         unique_env_core_pairs_to_update=unique_pairs_to_update,
         ncpu=ncpu)
+    logging.debug(f'Crossover: prepare_to_insert_or_update_to_cremdb finished in {round(time.time() - s, 2)} s')
 
+    s = time.time()
     add_data_to_db(base_data_to_insert=base_data_to_insert,
                    contrib_data_to_insert_and_update=contrib_data_to_insert_and_update,
                    freq_data_to_update=freq_data_to_update,
                    output_fname=db_fname_crossover, radius=radius)
+    logging.debug(f'Crossover: add_data_to_db finished in {round(time.time() - s, 2)} s')

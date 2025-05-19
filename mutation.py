@@ -64,6 +64,9 @@ def mutate_replicas_populations(db_fname,
         population.idx_to_mutate, population.idx_to_crossover = __get_idxs_in_population_to_mutate_or_to_crossover_child(
             population, population.n, random_object=random_object, mutation_rate=mutation_rate)
         new_replicas_populations.append(population)
+        logging.warning(f'Iteration {n_iteration} '
+                        f'Mutate idxs {population.n}: {population.idx_to_mutate} '
+                        f'Crossover idxs {population.n}: {population.idx_to_crossover}')
 
     # mutation property - don't override population class
 

@@ -587,7 +587,9 @@ class GeneticAlgorithm(object):
             finally:
                 conn.close()
 
-        logging.debug('Finish filling starting chromosomes')
+        logging.debug('Finish filling starting chromosomes: '
+                      f'Unique molecules: {len(initial_smi_uniq_pool)} from '
+                      f'{n_required_mols}')
         return init_mols
 
     def _create_init_mols(self, max_attempt=30, restart=False, tautomerization=True, **kwargs):
@@ -611,7 +613,6 @@ class GeneticAlgorithm(object):
                 initial_mol_smis = list(chain.from_iterable(cur.execute(f"SELECT smi FROM mols WHERE iteration = 0")))
 
             start_data = database.get_mol_from_db(conn=conn, id_list=initial_mol_smis, id_term='smi')
-
             cur.close()
         finally:
             conn.close()
@@ -799,11 +800,13 @@ class GeneticAlgorithm(object):
             conn.close()
 
         if self.calc_contrib:
+            s = time.time()
             get_atom_contribution.calculate_and_add_to_db_atom_contribution(db_fname=self.out_dbname,
                                                                population_replicas=self.current_replicas_populations,
                                                                ncpu=self.ncpu, config=self.config,
                                                                plif_protein_fname=self.plif_protein_fname,
                                                                dock_scoring=self.dock_scoring)
+            logging.debug(f'Finish atom contrib calculation in {round(time.time()-s, 3)} s')
             self.assign_atom_contribution()
 
         self.calculate_chromosome_fitness()
