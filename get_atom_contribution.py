@@ -186,7 +186,7 @@ def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncp
     finally:
         conn.close()
 
-def mask_atom_by_atom(ligand_pdbqt):
+def mask_atoms_by_H(ligand_pdbqt):
     '''
 
     :param ligand_pdbqt:
@@ -242,7 +242,7 @@ def masking_docking(masked_pdbqt_with_molid_tuple,
 
 def masking(mol_id, pdbqt_block, docking_score_initial):
     res = []
-    for result in mask_atom_by_atom(pdbqt_block):
+    for result in mask_atoms_by_H(pdbqt_block):
         if result:
             tmp_pdbqt_with_masked_atom, (atom_id, atom_name, atom_type) = result
             res.append((mol_id, atom_id, tmp_pdbqt_with_masked_atom, docking_score_initial))

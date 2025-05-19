@@ -245,6 +245,7 @@ class GeneticAlgorithm(object):
                 return
 
             ncpu_per_complex = max(min(max(self.ncpu // len(mols), 1), self.ncpu), 5)
+            # ncpu_per_complex = min(max(self.ncpu // len(mols), 1), self.ncpu)
             dock_in_parallel = max(self.ncpu // ncpu_per_complex, 1)
             dock_in_parallel= dock_in_parallel +1 if dock_in_parallel>1 else dock_in_parallel
 
@@ -333,15 +334,7 @@ class GeneticAlgorithm(object):
                 self.calculate_chromosome_fitness(update=True)
             logging.debug('end update dynamic fitness')
 
-    # def selection_function(self, population):
-    #     """Select a random number of chromosomes from the replicas_populations and
-    #     return the fittest member of them all.
-    #     """
-    #     members = rand.sample(population, self.tournament_size)
-    #     logging.debug(f'tournament: {members}')
-    #     members.sort(
-    #         key=attrgetter('fitness'), reverse=self.dynamic_fitness.maximise_fitness)
-    #     return members[0]
+        # self.pool = get_pool(ncpu=min(self.population_size, self.ncpu*10))
 
     def calculate_chromosome_fitness(self, update=False):
         """Calculate the fitness of every molecule of the each replicas_populations for the current replicas_populations using
@@ -503,9 +496,6 @@ class GeneticAlgorithm(object):
         # TODO allow fill by duplicates
         logging.info('Initial populations: Use mutation procedure to create input data')
         logging.debug('Start filling starting populations')
-        # if 'max_size' not in kwargs or kwargs['max_size'] is None:
-        #     max_size = 3
-
         max_size_by_user = kwargs['max_size']
         kwargs['max_size'] = min(max_size_by_user, 3)
 
@@ -513,8 +503,8 @@ class GeneticAlgorithm(object):
             if len(init_mols) >= n_required_mols:
                 break
 
-            newsmi_list = []
-            prepared_data_to_db_list = []
+            to_add_smi_list = []
+            prepared_data_to_db_not_uniq_list = []
 
             if len(start_data) == 1:
                 idxs_to_mutate = [0]
@@ -552,18 +542,18 @@ class GeneticAlgorithm(object):
                 # set(different_values).intersection(smi_pool)
                 for mutated_smi, data_to_insert_mol in mut_res_list:
                     if data_to_insert_mol:
-                        prepared_data_to_db_list.append(tuple(data_to_insert_mol))
+                        prepared_data_to_db_not_uniq_list.append(tuple(data_to_insert_mol))
                     if mutated_smi:
-                        newsmi_list.append(mutated_smi)
+                        to_add_smi_list.append(mutated_smi)
 
             # if p:
             #     p.close()
             #     p.join()
 
-            if max_size_by_user and kwargs['max_size'] < max_size_by_user:
-                kwargs['max_size'] = min(kwargs['max_size'] + 2, max_size_by_user)
+            # if max_size_by_user and kwargs['max_size'] < max_size_by_user:
+            #     kwargs['max_size'] = min(kwargs['max_size'] + 2, max_size_by_user)
 
-            if not newsmi_list:
+            if not to_add_smi_list:
                 logging.debug(f'No new molecules to insert '
                               f'Length: {len(init_mols)} '
                               f'Init mols: {[i.GetProp("_Name") for i in init_mols]} '
@@ -576,7 +566,7 @@ class GeneticAlgorithm(object):
                     'protected_user_canon_ids', 'protected_fragment']
             try:
                 prepared_data_to_db_list, uniq_smi_list, self.n_mol = database.check_insert_data_for_duplicates_in_db(
-                    conn=conn, data=prepared_data_to_db_list, n_mol=self.n_mol,
+                    conn=conn, data=prepared_data_to_db_not_uniq_list, n_mol=self.n_mol,
                     n_iteration=self.n_iteration)
 
                 initial_smi_uniq_pool.update(uniq_smi_list)
@@ -587,11 +577,11 @@ class GeneticAlgorithm(object):
                 self.make_docking(smi_list=uniq_smi_list)
 
                 init_mols.extend(database.get_mol_from_db(conn=conn,
-                                                          id_list=newsmi_list, id_term='smi',
+                                                          id_list=to_add_smi_list, id_term='smi',
                                                           add_sql='AND (mol_fitness IS NULL OR mol_fitness >= 0)'))
                 logging.debug(f'Length: {len(init_mols)} '
                               f'Init mols: {[i.GetProp("_Name") for i in init_mols]} '
-                              f'New mols: {len(newsmi_list)} '
+                              f'New mols: {len(to_add_smi_list)} '
                               # f'Max size: {max_size} '
                               f'Attempt: {n_attempt}')
             finally:
@@ -628,7 +618,7 @@ class GeneticAlgorithm(object):
 
         initial_smi_uniq_pool = set(initial_mol_smis)
 
-        self.initial_mol_smis = initial_mol_smis
+        self.initial_mols_list = start_data
 
         logging.debug(f'Start molecules: {len(start_data)}')
 
@@ -743,7 +733,8 @@ class GeneticAlgorithm(object):
             crossover_db=self.crossover_db, fragment_db=self.db_fragment,
             n_mol=self.n_mol,
             return_duplicates=self.return_duplicates, batch_size=batch_size,
-            pool=self.pool,
+            pool=self.pool, initial_mols_list=self.initial_mols_list,
+            population_size=self.population_size,
             **kwargs)
         logging.debug(f'finish mutate new replicas_populations. Iteration {self.n_iteration}')
 
@@ -767,11 +758,11 @@ class GeneticAlgorithm(object):
         try:
             self.current_replicas_populations = mutation.accept_mutation(conn=conn,
                                                                          current_replicas_populations=self.current_replicas_populations,
-                                                                         ev_term=self.ev_term,
+                                                                         # ev_term=self.ev_term,
                                                                          population_size=self.population_size,
                                                                          T_overall=self.T,
-                                                                         initial_mol_smis=self.initial_mol_smis,
-                                                                         random_object=self.random,
+                                                                         initial_mols_list=self.initial_mols_list,
+                                                                         random_object=self.random_object,
                                                                          return_duplicates=self.return_duplicates,
                                                                          # scoring=self.dock_scoring,
                                                                          mode=self.gen_mode,
@@ -816,7 +807,7 @@ class GeneticAlgorithm(object):
             self.assign_atom_contribution()
 
         self.calculate_chromosome_fitness()
-        self.calculate_population_fitness()
+        self.calculate_and_log_population_fitness()
 
         if self.mutation_rate < 1:
             crossover.create_or_update_crossover_db(self.mols_from_last_generation(),
@@ -851,7 +842,7 @@ class GeneticAlgorithm(object):
             logging.debug(f'End assignation of atom contribution iteration: {self.n_iteration}')
 
         logging.debug(f'Start calculate population fitness iteration: {self.n_iteration}')
-        self.calculate_population_fitness()
+        self.calculate_and_log_population_fitness()
         logging.debug(f'End calculate population fitness iteration: {self.n_iteration}')
 
         # self.rank_populations()
@@ -875,7 +866,7 @@ class GeneticAlgorithm(object):
             logging.debug(f'Start restoring replicas_populations from db')
             conn = self.get_conn()
             try:
-                self.current_replicas_populations, self.smi_uniq_pool_per_population, self.initial_mol_smis, self.n_mol = (
+                self.current_replicas_populations, self.smi_uniq_pool_per_population, self.initial_mols_list, self.n_mol = (
                     database.restore_populations_fromdb(conn, return_duplicates=self.return_duplicates))
             finally:
                 conn.close()
@@ -889,7 +880,7 @@ class GeneticAlgorithm(object):
             # self.n_mol = n_mol
 
             self.calculate_chromosome_fitness()
-            self.calculate_population_fitness()
+            self.calculate_and_log_population_fitness()
 
             if self.calc_contrib:
                 get_atom_contribution.calculate_and_add_to_db_atom_contribution(db_fname=self.out_dbname,
