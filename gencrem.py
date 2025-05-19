@@ -100,8 +100,8 @@ class GeneticAlgorithm(object):
         # self.maximise_fitness = maximise_fitness
 
         self.population_size = population_size
-        # seed random number generator
-        self.random = rand.Random(seed)
+        # seed random_object number generator
+        self.random_object = np.random.default_rng(seed=seed)
         self.current_replicas_populations = []
         self.n_iteration = None
         self.n_mol = 0
@@ -437,7 +437,7 @@ class GeneticAlgorithm(object):
             n_to_choose_mols = population_replicas * population_size
             n_input_mols = len(input_mol_list)
             if n_input_mols > n_to_choose_mols:
-                return list(random_object.sample(input_mol_list, n_to_choose_mols))
+                return list(random_object.choice(input_mol_list, size=n_to_choose_mols, replace=False))
             else:
                 return input_mol_list
 
@@ -459,7 +459,7 @@ class GeneticAlgorithm(object):
                 random_set = __get_random_set(input_list,
                                               population_replicas=self.population_replicas,
                                               population_size=self.population_size,
-                                              random_object=self.random
+                                              random_object=self.random_object
                                               )
                 try:
                     with tempfile.NamedTemporaryFile(suffix=input_suffix,
@@ -514,7 +514,7 @@ class GeneticAlgorithm(object):
                 map_func = map
                 ncores = self.ncpu
             else:
-                idxs_to_mutate = [self.random.randint(0, len(start_data) - 1) for _ in
+                idxs_to_mutate = [self.random_object.randint(0, len(start_data) - 1) for _ in
                                   range(n_required_mols - len(init_mols))]
                 return_n_mol = 1
                 # p = Pool(min(len(idxs_to_mutate), self.ncpu * 10))
@@ -624,7 +624,7 @@ class GeneticAlgorithm(object):
         logging.debug(f'Start molecules: {len(start_data)}')
 
         random_idxs = list(range(len(start_data)))
-        self.random.shuffle(random_idxs)
+        self.random_object.shuffle(random_idxs)
         start_data = list(np.array(start_data)[random_idxs])
 
         n_required_mols = self.population_replicas * self.population_size
@@ -730,7 +730,7 @@ class GeneticAlgorithm(object):
             smi_uniq_pool_per_population=self.smi_uniq_pool_per_population,
             n_iteration=self.n_iteration, tautomerization=self.tautomerization,
             physchem_range_dict=self.physchem_range_dict, prefix=self.prefix,
-            ncpu=self.ncpu, random_object=self.random, mutation_rate=self.mutation_rate,
+            ncpu=self.ncpu, random_object=self.random_object, mutation_rate=self.mutation_rate,
             crossover_db=self.crossover_db, fragment_db=self.db_fragment,
             n_mol=self.n_mol,
             return_duplicates=self.return_duplicates, batch_size=batch_size,
@@ -777,7 +777,7 @@ class GeneticAlgorithm(object):
         self._create_init_mols(max_attempt=max_attempt, restart=restart,
                                tautomerization=self.tautomerization, **kwargs)
 
-        self.random.shuffle(self.initial_data)
+        self.random_object.shuffle(self.initial_data)
 
         self.current_replicas_populations, self.smi_uniq_pool_per_population = self._create_initial_population(
             smi_uniq_pool_per_population=self.smi_uniq_pool_per_population)
@@ -1157,7 +1157,7 @@ def main():
     parser.add_argument('-c', '--ncpu', default=len(os.sched_getaffinity(0)), type=cpu_type,
                         help='number of cpus.')
     parser.add_argument('--seed', default=None, type=int,
-                        help='Seed for random generations')
+                        help='Seed for Random class')
 
     parser1 = parser.add_argument_group('CReM parameters')
     parser1.add_argument('-d', '--db', metavar='fragments.db', required=False, type=filepath_type, default=None,
