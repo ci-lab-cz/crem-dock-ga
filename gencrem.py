@@ -656,8 +656,8 @@ class GeneticAlgorithm(object):
         if len(self.initial_data) < n_required_mols:
             logging.debug(f'Could not find enough initial candidates. '
                           f'Missing {n_required_mols - len(self.initial_data)} candidates.'
-                          f'It will be filled by random duplicates.')
-            mols_to_duplicate = [self.initial_data[self.random.randint(0, len(self.initial_data) - 1)] for _ in
+                          f'It will be filled by random_object duplicates.')
+            mols_to_duplicate = [Chem.Mol(self.initial_data[self.random_object.randint(0, len(self.initial_data) - 1)]) for _ in
                                  range(n_required_mols - len(self.initial_data))]
             self.initial_data.extend(mols_to_duplicate)
 
@@ -971,8 +971,8 @@ class GeneticAlgorithm(object):
                     if chromosome.GetProp('__smi') in smi_failed_docking:
                         random_dupl_mol_idx = idx
                         while random_dupl_mol_idx == idx:
-                            random_dupl_mol_idx = self.random.randrange(len(population.chromosomes))
-                        population.chromosomes[idx] = population.chromosomes[random_dupl_mol_idx]
+                            random_dupl_mol_idx = self.random_object.randrange(len(population.chromosomes))
+                        population.chromosomes[idx] = Chem.Mol(population.chromosomes[random_dupl_mol_idx])
         cur.close()
 
     def best_popultation(self):
