@@ -448,16 +448,17 @@ def get_protected_contrib_mol_atom_ids(mol, atom_contrib_list, scoring, smi=None
         user_protected_atoms.check_canon_atomidx(mol=mol, atom_id=atom_id, canon_idx=canon_idx)
         if atom_name == 'H':
             value = round(value, 2)
-            if value < 0 and is_hbdonor:
-                smi_debug = smi if smi else mol.GetProp('__smi')
-                logging.debug(
-                    f'Negative contrib: {atom_id}, {canon_idx}, {atom_name}, {value}, {is_hbdonor} {smi_debug}')
+            # if value < 0 and is_hbdonor:
+            #     smi_debug = smi if smi else mol.GetProp('__smi')
+            #     logging.debug(
+            #         f'Negative contrib: {atom_id}, {canon_idx}, {atom_name}, {value}, {is_hbdonor} {smi_debug}')
                 # to_protect_Hs_ids.append(atom_id)
-            if value >= 0 and is_hbdonor:
+            if value >= 0:
                 # logging.debug(f'{atom_id}, {canon_idx}, {atom_name}, {value}, {is_hbdonor}')
-                to_protect_Hs_ids.append(atom_id)
-            if value >= 0.3:
-                to_protect_Hs_ids.append(atom_id)
+                if is_hbdonor or value >= 0.3:
+                    to_protect_Hs_ids.append(atom_id)
+            # elif value >= 0.3:
+            #     to_protect_Hs_ids.append(atom_id)
         if atom_name != 'H' and value >= scoring_tresholds_heavy_atom[scoring]:
             to_protect_heavy_ids.append(atom_id)
 
