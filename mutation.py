@@ -860,7 +860,6 @@ def __mutate_replicas_population(replicas_populations,
                                       ncpu=ncpu, db_fname=db_fname,
                                        pool=pool, timeout=70, **kwargs)
 
-
     for res in mut_res:
         if res:
             n_population, n_chromosome, mutation_smi = res
@@ -877,7 +876,6 @@ def __mutate_replicas_population(replicas_populations,
     # logging.debug(f'Iteration: {n_iteration} '
     #               f'Finish mutation of {len(mols_to_mutate_with_population_idx)} molecules in {round(time.time() - start_time, 1)} s ')
     # s = time.time()
-
 
     logging.debug(f'Iteration: {n_iteration} '
                   f'Finish mutation of {len(mols_to_mutate_with_population_idx)} molecules in {round(time.time() - start_time, 1)} s '
@@ -903,7 +901,7 @@ def __get_idxs_in_population_to_mutate_or_to_crossover_child(population, n, muta
     :return:
     """
     idxs = list(range(len(population.chromosomes)))
-    idxs_to_mutate = random_object.sample(idxs, int(mutation_rate * len(idxs)))
+    idxs_to_mutate = random_object.choice(idxs, size=int(mutation_rate * len(idxs)), replace=False)
 
     idxs_in_population_to_crossover = [(n, i) for i in idxs if i not in idxs_to_mutate]
     idxs_in_population_to_mutate = [(n, i) for i in idxs_to_mutate]
@@ -945,8 +943,8 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db, batch_size=10,
     :param kwargs:
     :return:
     """
-    rng = random.Random()
-    rng.seed((os.getpid() << 16) ^ int(time.time() * 1000))
+    # rng = random.Random()
+    # rng.seed((os.getpid() << 16) ^ int(time.time() * 1000))
 
     mol_to_mutate_withHs = Chem.rdchem.Mol(mol_to_mutate_withHs)
 
@@ -1063,10 +1061,21 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db, batch_size=10,
                                ))
 
     # logging.debug(f'finish mol: {Chem.MolToSmiles(mol_to_mutate_withHs_neutralized)}')
+    # logging.debug(f'{mol_to_mutate_withHs_neutralized} '
+    #               f'{Chem.MolToSmiles(mol_to_mutate_withHs_neutralized)} '
+    #               f'{mol_to_mutate_withHs.GetProp("_Name")} '
+    #               f'{mol_to_mutate_withHs.GetProp("__smi")} '
+    #               f'protected_user_ids: {protected_user_ids} '
+    #               f'protected_ids map: '
+    #               f'{mol_to_mutate_withHs.HasProp("_mol_atom_contrib") if mol_to_mutate_withHs.HasProp("_mol_atom_contrib") else None} '
+    #               f'protected_ids: {protected_ids} '
+    #               f'protected_ids ele: {protected_ids_ele} '
+    #               f'protected_ids_after_neutralization: {protected_ids_after_neutralization} '
+    #               f'protected_ids_after_neutralization ele: {protected_ids_after_neutralization_ele} ')
 
     # logging.debug(f'Mutate mol_to_mutate_withHs. Return mols after mutations (before filters): {len(res)}')
     # mutated_res_dict = {mol_to_mutate_withHs: []}
-    rng.shuffle(res)
+    # rng.shuffle(res)
     for mutated_res in res:
         if mutated_res:
             mutated_mol = mutated_res[1]
