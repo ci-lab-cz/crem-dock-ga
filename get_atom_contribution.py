@@ -493,8 +493,9 @@ def get_protected_contrib_smi_atom_canon_ids(mol, smi, protected_mol_ids):
 
     try:
         assert Chem.MolToSmiles(Chem.RemoveHs(mol_neutralized), isomericSmiles=False) == Chem.MolToSmiles(Chem.MolFromSmiles(smi), isomericSmiles=False)
-    except AssertionError as e:
-        logging.exception(f' Contribution mol-smi match error: Mol: {Chem.MolToSmiles(Chem.RemoveHs(mol_neutralized), isomericSmiles=False )}'
+    # except AssertionError as e:
+    except Exception as e:
+        logging.exception(f' Contribution mol-smi match error: Mol '
          f' does not equal to Smi: {smi} {e}')
         return None
 
