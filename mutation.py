@@ -679,11 +679,11 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
 
     return current_replicas_populations
 
-def _init_pool(smi_uniq_pool):
-    global smi_uniq_pool_per_population
-    # sample_func = sample_func_wrk
-    smi_uniq_pool_per_population = smi_uniq_pool   # local copy, created once
-    signal.signal(signal.SIGALRM, _timeout_handler)
+# def _init_pool(smi_uniq_pool):
+#     global smi_uniq_pool_per_population
+#     # sample_func = sample_func_wrk
+#     smi_uniq_pool_per_population = smi_uniq_pool   # local copy, created once
+#     signal.signal(signal.SIGALRM, _timeout_handler)
 
 # def order_by_mw(mol_list):
 #     mw_list = [m.GetDoubleProp('__mw') for m in mol_list]
@@ -727,9 +727,9 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
     # ) as p:
     s = time.time()
     # with Pool(min(len(mols_to_mutate_with_population_idx), ncpu*10), initializer=_init_pool, initargs=(smi_uniq_pool_per_population,)) as pool:
-    n_popul_chrom_ind_list = [(i[1], i[2]) for i in mols_to_mutate_with_population_idx] #  (n_population, n_chromosome) = index for mol
-    logging.debug(f'init pool in {round(time.time()-s, 3)} s')
-    for res in pool.imap_unordered(partial(_mp_mutate_mol_with_smi_uniq_per_population,
+    n_population_n_chromosome_ind_list = [(i[1], i[2]) for i in mols_to_mutate_with_population_idx] #  (n_population, n_chromosome) = index for mol
+    # logging.debug(f'init pool in {round(time.time()-s, 3)} s')
+    for mut_res in pool.imap_unordered(partial(_mp_mutate_mol_with_smi_uniq_per_population,
                                               n_iteration=n_iteration,
                                               return_n_mol=1,
                                               batch_size=batch_size,
@@ -745,8 +745,8 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                                               timeout = timeout,
                                               **kwargs),
                                       mols_to_mutate_with_population_idx):
-        n_population, n_chromosome, eta_time, res = res
-        mols_to_mutate_with_population_idx[n_popul_chrom_ind_list.index((n_population, n_chromosome))][0].SetDoubleProp('__ETA_mut', eta_time)
+        n_population, n_chromosome, eta_time, res = mut_res
+        mols_to_mutate_with_population_idx[n_population_n_chromosome_ind_list.index((n_population, n_chromosome))][0].SetDoubleProp('__ETA_mut', eta_time)
         if not res:
             failed_mutations.append([n_population, n_chromosome])
         else:
@@ -757,10 +757,10 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
             if not return_duplicates:
                 if mutation_smi in new_smi_pool:
                     if n_attempt < 2:
-                        duplicated_mols.append(mols_to_mutate_with_population_idx[n_popul_chrom_ind_list.index((n_population, n_chromosome))])
+                        duplicated_mols.append(mols_to_mutate_with_population_idx[n_population_n_chromosome_ind_list.index((n_population, n_chromosome))])
                         continue
                     else:
-                        logging.debug(f'Allow co-occurred mutation. N_attempt: {n_attempt}')
+                        logging.debug(f'Allow co-occurred mutation. N_attempt: {n_attempt} for parent mol: {mols_to_mutate_with_population_idx[n_population_n_chromosome_ind_list.index((n_population, n_chromosome))][0].GetProp("_Name")}')
                 else:
                     new_smi_pool.add(mutation_smi)
                     smi_uniq_pool_per_population[n_population].add(mutation_smi)
@@ -771,7 +771,7 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
 
     if not return_duplicates and duplicated_mols and n_attempt < 2:
         logging.debug(f'Co-occurred duplicates. Rerun procedure {n_attempt}')
-        res, data_to_insert_mol_new_list, failed_mutations =  __mp_mutate_population(mols_to_mutate_with_population_idx=duplicated_mols,
+        new_res, data_to_insert_mol_new_list, failed_new_mutations =  __mp_mutate_population(mols_to_mutate_with_population_idx=duplicated_mols,
                                           tautomerization=tautomerization, fragment_db=fragment_db,
                                           sample_func=sample_func, n_iteration=n_iteration,
                                           batch_size=batch_size, return_duplicates=return_duplicates,
@@ -780,8 +780,8 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                                           ncpu=ncpu, n_attempt=2, db_fname=db_fname, pool=pool,
                                           timeout=25,
                                           **kwargs)
-        failed_mutations.extend(failed_mutations)
-        result.extend(result)
+        failed_mutations.extend(failed_new_mutations)
+        result.extend(new_res)
         data_to_insert_mol_list.extend(data_to_insert_mol_new_list)
             # yield res
 
