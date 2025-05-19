@@ -585,8 +585,12 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                           f'best_mol_score: {best_score} ')
             selected_idxs = random_object.choice(range(len(mols_with_fitness)), size=population_size,
                                              replace=False, p=probs)
-            selected_mols = mols_with_docking_scores[selected_idxs, 0]
-            new_chromosomes_mols.extend(selected_mols)
+            for m in mols_with_fitness[selected_idxs, 0]:
+                mol = check_and_reset_mol_if_lifetime(mol=m, initial_mols_list=initial_mols_list,
+                                                      max_lifetime=max_lifetime,
+                                                      random_object=random_object)
+
+                new_chromosomes_mols.append(mol)
 
             logging.debug(f'survival: selected mols: {[m.GetProp("_Name") for m in new_chromosomes_mols]} with scores: '
                           f'{sorted([round(m.GetDoubleProp("_docking_score"), 3) for m in new_chromosomes_mols])}')
@@ -669,23 +673,9 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                                                   f'activation_value: {activation_func(activation_scale_value * diff)}')
                     current_replicas_populations[n].chromosomes[mutation_position] = mol_dict[mutation_smi]
                 else:
-                    if lifetime >= max_lifetime or (
-                            mol.GetDoubleProp('_mol_fitness') <= 0.1 and lifetime >= max_lifetime // 2):
-                        initial_smi_mol = random_object.sample(initial_mol_smis, 1)[0]
-                        if initial_smi_mol != mol_smi:  # don't change restart mol if it stacked
-                            initial_mol = database.get_mol_from_db(conn=conn, id_term='smi', id_list=[initial_smi_mol])[
-                                0]
-                            logging.debug(f"Restart molecule: {mol.GetProp('_Name')} {mol_smi} "
-                                          f"Mol exceed max_lifetime value: {lifetime} "
-                                          # f"term: {round(mol.GetDoubleProp('_mol_fitness'), 3)} "
-                                          f"docking score: {mol.GetDoubleProp('_docking_score')} ")
-
-                            current_replicas_populations[n].chromosomes[mutation_position] = initial_mol
-                            continue
-
-                    current_replicas_populations[n].chromosomes[mutation_position] = mol
-                    # logging.debug(f'Have not accepted mutation activation value:\n. '
-                    #               f'diff={diff}. from {terms[mutated_member.GetProp("_Name")]} to {terms[mutation.GetProp("_Name")]}')
+                   mol = check_and_reset_mol_if_lifetime(mol=parent_mol, initial_mols_list=initial_mols_list,
+                                                         max_lifetime=max_lifetime, random_object=random_object)
+                   current_replicas_populations[n].chromosomes[mutation_position] = mol
 
     return current_replicas_populations
 
