@@ -37,6 +37,8 @@ def mutate_replicas_populations(db_fname,
                                 prefix,
                                 return_duplicates,
                                 pool,
+                                initial_mols_list,
+                                population_size,
                                 batch_size=100,
                                 **kwargs):
     """
@@ -122,10 +124,17 @@ def mutate_replicas_populations(db_fname,
     #         new_replicas_population[n_population].mutation.append((n_chromosome, None))
 
     logging.debug(f'Failed mutations for {[new_replicas_population[n_population].chromosomes[n_chromosome].GetProp("_Name") for n_population, n_chromosome in failed_mutations]}')
+    if failed_mutations:
+        for n_population, n_chromosome in failed_mutations:
+            initial_mol = Chem.Mol(random_object.choice(initial_mols_list, size=1, replace=False)[0])
+            mol = new_replicas_population[n_population].chromosomes[n_chromosome]
+            if mol.GetProp('__smi') != initial_mol.GetProp('__smi'):
+                initial_mol.SetIntProp('__lifetime', 0)
+                new_replicas_population[n_population].chromosomes[n_chromosome] = initial_mol
 
     prepared_data_to_db_list = prepared_data_to_db_list_crossover + prepared_data_to_db_list_mutation
 
-    logging.debug(f'finish mutate new replicas_populations. Time: {time.time() - s} s. '
+    logging.debug(f'finish mutate new replicas_populations. Time: {round(time.time() - s, 3)} s. '
                   f'Iteration {n_iteration}')
     # insert new data to db
 
