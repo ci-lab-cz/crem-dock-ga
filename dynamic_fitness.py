@@ -180,6 +180,8 @@ def calculate_full_fitness(parents_and_children_list, n_mol_fitness_terms, scori
     #     # full_fitness_value = update_fitness_with_docking(mol_fitness=dock_fitness_value_scale1, n=n_mol_fitness_terms + 1, value_scaled_new=docking_value_scaled)
     #     res.append([m, full_fitness_value])
 
+    logging.debug(f'Check mol_fitness: {mol_fitness}, dock_scores: {docking_scores}, probs: {res}')
+
     return np.array(res)
 
 
