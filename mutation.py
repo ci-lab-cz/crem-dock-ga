@@ -21,6 +21,7 @@ import user_protected_atoms
 from auxiliary import run_with_timeout, _timeout_handler
 import signal
 import collections
+from prolif_guided_replacement import run_prolif_guided_mutation
 
 def mutate_replicas_populations(db_fname,
                                 replicas_populations,
@@ -65,9 +66,36 @@ def mutate_replicas_populations(db_fname,
         population.mutation = []
         population.idx_to_mutate, population.idx_to_crossover = __get_idxs_in_population_to_mutate_or_to_crossover_child(
             population, population.n, random_object=random_object, mutation_rate=mutation_rate)
+
+        # add extra prolif guided mutation for the best molecule
+        mols_with_fitness = dynamic_fitness.calculate_full_fitness(
+            parents_and_children_list=population.chromosomes,
+            n_mol_fitness_terms=n_mol_fitness_terms,
+            scoring=scoring, pool=pool, norm_func=norm_func)
+        if len(mols_with_fitness)>0:
+            best_mol_idx = np.argmax(mols_with_fitness[:, 1])
+            best_smi = mols_with_fitness[best_mol_idx, 0].GetProp('__smi')
+            if best_smi not in population.best_mol_set:
+                population.best_mol_set.add(best_smi)
+                population.best_mol = mols_with_fitness[best_mol_idx, 0]
+                population.best_mol_idx = best_mol_idx
+                # population.best_dock_score = mols_with_fitness[best_mol_idx, 0].GetDoubleProp('_docking_score')
+                logging.debug('Choose best mol for prolif guided mutation: '
+                              f'{best_smi} '
+                              f'{mols_with_fitness[best_mol_idx, 0].GetProp("_Name")} '
+                              f'{mols_with_fitness[best_mol_idx, 0].GetDoubleProp("_docking_score")} '
+                              f'{mols_with_fitness[best_mol_idx, 0].GetDoubleProp("_mol_fitness")} '
+                              f'{mols_with_fitness[best_mol_idx, 1]}')
+            else:
+                population.best_mol = None
+                population.best_mol_idx = None
+
         new_replicas_populations.append(population)
         logging.warning(f'Iteration {n_iteration} '
                         f'Mutate idxs {population.n}: {population.idx_to_mutate} '
+                        # f'Prolif guided mutations: {best_mol_idx} '
+                        # f'{mols_with_fitness[best_mol_idx][0].GetProp("__smi")} '
+                        # f'{mols_with_fitness[best_mol_idx][1]} '
                         f'Crossover idxs {population.n}: {population.idx_to_crossover}')
 
     # mutation property - don't override population class
@@ -119,6 +147,16 @@ def mutate_replicas_populations(db_fname,
         batch_size=batch_size,
         **kwargs)
 
+    # if prolif-guided mutations
+    # new_replicas_population, prepared_data_to_db_list_prolif_mutation, smi_uniq_pool_per_population = __run_prolif_guided_mutations(
+    #     replicas_populations=new_replicas_population, protein_prolif_pdb=plif_protein_fname,
+    #                               physchem_range_dict=physchem_range_dict, pool=pool,
+    #                               smi_uniq_pool_per_population=smi_uniq_pool_per_population,
+    #                               return_duplicates=return_duplicates,
+    #                               db_fname=db_fname, tautomerization=tautomerization,
+    #                              n_iteration=n_iteration)
+    prepared_data_to_db_list_prolif_mutation = []
+
     # if failed_mutations:
     #     for n_population, n_chromosome in failed_mutations:
     #         new_replicas_population[n_population].mutation.append((n_chromosome, None))
@@ -147,18 +185,28 @@ def mutate_replicas_populations(db_fname,
 
     conn = sqlite3.connect(db_fname)
     try:
-        prepared_data_to_db_list_new, _, n_mol = database.check_insert_data_for_duplicates_in_db(
+        prepared_data_to_db_list_mutation_new, _, n_mol = database.check_insert_data_for_duplicates_in_db(
             conn=conn,
             data=prepared_data_to_db_list,
             n_mol=n_mol,
+            prefix=None,
             n_iteration=n_iteration)
 
-        # logging.debug(f'insert new crossover data to db: {len(prepared_data_to_db_list_crossover_new)}')
+        prepared_data_to_db_list_prolif_mutation_new, _, n_mol = database.check_insert_data_for_duplicates_in_db(
+            conn=conn,
+            data=prepared_data_to_db_list_prolif_mutation,
+            n_mol=n_mol,
+            prefix='prolif',
+            n_iteration=n_iteration)
+
+        # logging.debug(f'insert new prolif guided data to db: {len(prepared_data_to_db_list_prolif_mutation_new)}')
         # logging.debug(f'insert new mutation data to db: {len(prepared_data_to_db_list_new)-len(prepared_data_to_db_list_crossover_new)}')
-        logging.debug(f'insert new data to db: {len(prepared_data_to_db_list_new)}')
+
     finally:
         conn.close()
 
+    prepared_data_to_db_list_new = prepared_data_to_db_list_mutation_new+prepared_data_to_db_list_prolif_mutation_new
+    logging.debug(f'insert new data to db: {len(prepared_data_to_db_list_new)}')
 
     n_duplicated_mol = population_size - len(prepared_data_to_db_list_new)
     duplicated_mol_rate = round(n_duplicated_mol/population_size, 1)
@@ -178,9 +226,8 @@ def _mp_mutate_mol_with_smi_uniq_per_population(mol_tuple,
                                                **kwargs):
     mol_to_mutate_withHs, n_population, n_chromosome, = mol_tuple
     return mp_mutate_mol_with_smi_uniq_per_population(mol_to_mutate_withHs, n_population,
-                                                         n_chromosome,
-                                                      smi_uniq_pool_per_population,
-                                               **kwargs)
+                                                      n_chromosome, smi_uniq_pool_per_population,
+                                                      **kwargs)
 
 def mp_mutate_mol_with_smi_uniq_per_population(mol_to_mutate_withHs, n_population, n_chromosome,
                                                smi_uniq_pool_per_population,
@@ -319,6 +366,13 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
         if max_size_by_user and kwargs['max_size'] < max_size_by_user:
             kwargs['max_size'] = min(kwargs['max_size'] + 2, max_size_by_user)
 
+    logging.debug(
+        f'mutate mol: return mol for {mol_to_mutate_withHs.GetProp("__smi")} from {n}/{n_attempt} attempt '
+        f'and all returned mols: {n_mutation_returned} '
+        f"in {round(time.time() - start_time, 3)} s "
+        f"ETA: {mol_to_mutate_withHs.GetProp('__ETA_mut')} "
+        f"timeout_flag: {timeout_flag} "
+        )
     return return_res_list
 
 
@@ -794,6 +848,68 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
     logging.debug('Finish mutation procedure')
     return result, data_to_insert_mol_list, failed_mutations
 
+def supply_parent_child_mols(d):
+    # d - {parent_mol: [child_mol1, child_mol2, ...], ...}
+    n = 0
+    for parent_mol, child_mols in d.items():
+        for child_mol in child_mols:
+            yield parent_mol, child_mol, n
+            n += 1
+
+def __run_prolif_guided_mutations(replicas_populations, protein_prolif_pdb, pool, db_fname,
+                                  physchem_range_dict, smi_uniq_pool_per_population, return_duplicates,
+                                  tautomerization, n_iteration):
+    data_to_insert_mol_list = []
+    max_mw = physchem_range_dict['max_mw_plus_range']
+    max_rtb = physchem_range_dict['max_rtb_plus_range']
+    max_logp = physchem_range_dict['max_logp_plus_range']
+    max_tpsa = physchem_range_dict['max_tpsa_plus_range']
+    # logging.warning(f"{replicas_populations[0].best_mol.GetProp('_Name')} "
+    #                 f"{replicas_populations[0].best_mol_idx}")
+
+    for population in replicas_populations:
+        smi_uniq_set_per_1_population = smi_uniq_pool_per_population[population.n]
+        if population.best_mol and population.best_mol_idx is not None:
+            best_mol = Chem.Mol(population.best_mol)
+            mol3d = database.get_mols_from_smi_db(id_list=[best_mol.GetProp('__smi')],
+                                                  id_term='smi', add_sql=None, conn=None, db_fname=db_fname, from_block='mol')[0]
+            if best_mol.HasProp('protected_user_canon_ids'):
+                protected_user_ids = set(
+                    user_protected_atoms.get_atom_idxs_for_canon(
+                        mol=best_mol,
+                        canon_idxs=list(map(int, best_mol.GetProp('protected_user_canon_ids').split(',')))))
+            else:
+                protected_user_ids = set()
+
+            mutated_mols = run_prolif_guided_mutation(mol=mol3d, protein_pdb=protein_prolif_pdb, protected_ids=protected_user_ids)
+
+            mutated_res_dict = {best_mol:mutated_mols}
+            if protected_user_ids:
+                mutated_res_dict = user_protected_atoms.assign_protected_ids(mutated_res_dict)
+                mutated_res_dict = user_protected_atoms.set_isotope_to_parent_protected_atoms(mutated_res_dict)
+            if tautomerization:
+                mutated_res_dict = molecules.get_major_tautomer(mutated_res_dict)
+            if protected_user_ids:
+                mutated_res_dict = user_protected_atoms.assign_protected_ids_from_isotope(mutated_res_dict)
+
+            try:
+                for d in pool.starmap(partial(database.prep_data_for_insert, iteration=n_iteration, max_rtb=max_rtb, max_mw=max_mw,
+                                           max_logp=max_logp, max_tpsa=max_tpsa, maxIsomers=1, prefix=None),
+                                      supply_parent_child_mols(mutated_res_dict)):
+                    data_to_insert_mol_list.extend(d)
+            except Exception as e:
+                logging.warning(f'Prolif guided mutation: {e}')
+
+            for data in data_to_insert_mol_list:
+                mutation_smi = data[2]
+                if mutation_smi:
+                    population.mutation.append((population.best_mol_idx, mutation_smi))
+                    if mutation_smi not in smi_uniq_set_per_1_population and not return_duplicates:
+                        smi_uniq_pool_per_population[population.n].update(mutation_smi)
+
+            logging.debug(f'Return {len(data_to_insert_mol_list)} prolif-guided mutations for {best_mol.GetProp("_Name")} mol')
+
+    return replicas_populations, data_to_insert_mol_list, smi_uniq_pool_per_population
 
 
 def __mutate_replicas_population(replicas_populations,
