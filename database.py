@@ -339,7 +339,7 @@ def calc_properties_for_filter(mol):
     tpsa = round(CalcTPSA(mol), 2)
     return mw, rtb, logp, tpsa
 
-def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_logp, max_tpsa, prefix, maxIsomers=32):
+def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_logp, max_tpsa, prefix, maxIsomers=1):
     """
 
     :param parent_mol:
@@ -596,7 +596,7 @@ def get_mol_from_db(id_list, id_term='smi', add_sql=None, conn=None, db_fname=No
         cur = conn.cursor()
         _conn = None
     else:
-        _conn = sqlite3.connect(db_fname, uri=True, isolation_level='DEFERRED')
+        _conn = sqlite3.connect(db_fname)#, uri=True, isolation_level='DEFERRED')
         cur = _conn.cursor()
     sql = (f'SELECT id, smi, protected_user_canon_ids, mw, mol_fitness, docking_score,'
            f' mol_atom_contribution_map, protected_contrib_canon_ids, mol_block FROM mols WHERE {id_term} IN ({",".join("?" * len(id_list))})')
@@ -660,7 +660,7 @@ def get_terms_for_smi(conn, smi_list, terms, add_arg=None):
     return terms_list
 
 
-def check_insert_data_for_duplicates_in_db(conn, data, n_mol, n_iteration):
+def check_insert_data_for_duplicates_in_db(conn, data, n_mol, n_iteration, prefix=None):
     """
 
     :param data:
@@ -679,6 +679,8 @@ def check_insert_data_for_duplicates_in_db(conn, data, n_mol, n_iteration):
         data_mol = list(data_mol)
         n_mol += 1
         mol_id = f"{str(n_iteration).zfill(3)}-{str(n_mol).zfill(6)}-00"  # stereoid
+        if prefix:
+            mol_id = f'{prefix}-{mol_id}'
         data_mol[0] = mol_id
         uniq_data_list.append(tuple(data_mol))
         uniq_smi_list.append(data_mol[2])
