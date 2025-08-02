@@ -504,27 +504,31 @@ class GeneticAlgorithm(object):
         max_size_by_user = kwargs['max_size']
         kwargs['max_size'] = min(max_size_by_user, 3)
 
-        for n_attempt in range(0, max_attempt):
+        if len(start_data) == 1:
+            idxs_to_mutate = [0]
+            return_n_mol = n_required_mols - len(init_mols)
+            p = None
+            map_func = map
+            ncores = self.ncpu
+        else:
+            idxs_to_mutate = [self.random_object.randint(0, len(start_data) - 1) for _ in
+                              range(n_required_mols - len(init_mols))]
+            return_n_mol = 1
+            # p = Pool(min(len(idxs_to_mutate), self.ncpu * 10))
+            p = self.pool
+            map_func = p.map
+            ncores = 1
+
+
+        for n_attempt in range(0, max_attempt+1):
             if len(init_mols) >= n_required_mols:
                 break
 
             to_add_smi_list = []
             prepared_data_to_db_not_uniq_list = []
 
-            if len(start_data) == 1:
-                idxs_to_mutate = [0]
-                return_n_mol = n_required_mols - len(init_mols)
-                p = None
-                map_func = map
-                ncores = self.ncpu
-            else:
-                idxs_to_mutate = [self.random_object.randint(0, len(start_data) - 1) for _ in
-                                  range(n_required_mols - len(init_mols))]
-                return_n_mol = 1
-                # p = Pool(min(len(idxs_to_mutate), self.ncpu * 10))
-                p = self.pool
-                map_func = p.map
-                ncores = 1
+            if n_attempt > 0:
+                return_n_mol *= 5
 
             # ncpu mutate crem?
             logging.debug(f'np.array(start_data)[idxs_to_mutate]): {idxs_to_mutate}')
@@ -540,6 +544,7 @@ class GeneticAlgorithm(object):
                                                  smi_uniq_set_per_1_population=initial_smi_uniq_pool,
                                                  max_size_by_user=max_size_by_user,
                                                  max_attempt=7, db_fname=self.out_dbname,
+                                                 timeout=1000,
                                                  **kwargs),
                                          np.array(start_data)[idxs_to_mutate]
                                          # [m.GetProp('__smi') for m in np.array(start_data)[idxs_to_mutate]]
@@ -555,8 +560,8 @@ class GeneticAlgorithm(object):
             #     p.close()
             #     p.join()
 
-            # if max_size_by_user and kwargs['max_size'] < max_size_by_user:
-            #     kwargs['max_size'] = min(kwargs['max_size'] + 2, max_size_by_user)
+            if max_size_by_user and kwargs['max_size'] < max_size_by_user:
+                kwargs['max_size'] = min(kwargs['max_size'] + 2, max_size_by_user)
 
             if not to_add_smi_list:
                 logging.debug(f'No new molecules to insert '
@@ -581,23 +586,34 @@ class GeneticAlgorithm(object):
 
                 self.make_docking(smi_list=uniq_smi_list)
 
-                init_mols.extend(database.get_mol_from_db(conn=conn,
-                                                          id_list=to_add_smi_list, id_term='smi',
-                                                          add_sql='AND (mol_fitness IS NULL OR mol_fitness >= 0)'))
+                # if n_attempt == max_attempt:
+                #     # allow to accept to population molecules which don't satisfy all criteria - eg rmsd, plif, etc
+                #     threshold_operator = '>='
+                #     uniq_smi_list = to_add_smi_list
+                #     # return_n_mol = n_required_mols - len(init_mols)
+                # else:
+                threshold_operator = '>'
+
+                init_mols.extend(database.get_mols_from_smi_db(conn=conn,
+                                                               id_list=uniq_smi_list, id_term='smi',
+                                                               add_sql=f'AND (mol_fitness IS NULL OR mol_fitness {threshold_operator} 1e-08)'))
                 logging.debug(f'Length: {len(init_mols)} '
                               f'Init mols: {[i.GetProp("_Name") for i in init_mols]} '
                               f'New mols: {len(to_add_smi_list)} '
-                              # f'Max size: {max_size} '
+                              f'Return n mol: {return_n_mol} '
                               f'Attempt: {n_attempt}')
+
+
             finally:
                 conn.close()
 
         logging.debug('Finish filling starting chromosomes: '
                       f'Unique molecules: {len(initial_smi_uniq_pool)} from '
                       f'{n_required_mols}')
-        return init_mols
 
-    def _create_init_mols(self, max_attempt=30, restart=False, tautomerization=True, **kwargs):
+        return list(init_mols)
+
+    def _create_init_mols(self, max_attempt=5, restart=False, tautomerization=True, **kwargs):
         """
 
         :param max_attempt:
@@ -613,11 +629,11 @@ class GeneticAlgorithm(object):
             cur = conn.cursor()
             if restart:
                 initial_mol_smis = list(
-                    chain.from_iterable(cur.execute(f"SELECT smi FROM mols WHERE iteration = 0 AND (mol_fitness IS NULL OR mol_fitness >=0)")))
+                    chain.from_iterable(cur.execute(f"SELECT smi FROM mols WHERE iteration = 0 AND (mol_fitness IS NULL OR mol_fitness > 1e-08)")))
             else:
                 initial_mol_smis = list(chain.from_iterable(cur.execute(f"SELECT smi FROM mols WHERE iteration = 0")))
 
-            start_data = database.get_mol_from_db(conn=conn, id_list=initial_mol_smis, id_term='smi')
+            start_data = database.get_mols_from_smi_db(conn=conn, id_list=initial_mol_smis, id_term='smi')
             cur.close()
         finally:
             conn.close()
@@ -657,14 +673,21 @@ class GeneticAlgorithm(object):
             self.initial_data.sort(key=lambda x: x.GetDoubleProp('_mol_fitness'),
                                    reverse=self.maximise_fitness)
             self.initial_data = self.initial_data[:n_required_mols]
+            logging.debug(f'{[(i.GetProp("_smi"), i.GetProp("_mol_fitness")) for i in self.initial_data]}')
 
         if len(self.initial_data) < n_required_mols:
             logging.debug(f'Could not find enough initial candidates. '
                           f'Missing {n_required_mols - len(self.initial_data)} candidates.'
-                          f'It will be filled by random_object duplicates.')
-            mols_to_duplicate = [Chem.Mol(self.initial_data[self.random_object.randint(0, len(self.initial_data) - 1)]) for _ in
-                                 range(n_required_mols - len(self.initial_data))]
-            self.initial_data.extend(mols_to_duplicate)
+                          f'It will be filled by candidates from db.')
+
+            smi_list = list(itertools.chain.from_iterable(self.get_topN_best_dock_smi(N=n_required_mols - len(self.initial_data))))
+            mols_to_add = database.get_mols_from_smi_db(id_list=smi_list, db_fname=self.out_dbname)
+            logging.debug(f'Select init mols from db: {[i.GetProp("_docking_score") for i in mols_to_add]}')
+            self.initial_data.extend(mols_to_add)
+            if len(self.initial_data) < n_required_mols:
+                mols_to_duplicate = [Chem.Mol(self.initial_data[self.random_object.integers(0, max((len(self.initial_data) - 1, 1)))]) for _ in
+                                     range(n_required_mols - len(self.initial_data))]
+                self.initial_data.extend(mols_to_duplicate)
 
     def __get_init_population_data(self, id_population):
         """Fill replicas_populations by random molecules
@@ -729,7 +752,7 @@ class GeneticAlgorithm(object):
             batch_size = 2500
 
         logging.debug(f'start mutate new replicas_populations. Iteration {self.n_iteration}')
-        new_replicas_population, new_smi_uniq_pool_per_population, n_mol, duplicate_mol_iter_rate = mutation.mutate_replicas_populations(
+        new_replicas_population, new_smi_uniq_pool_per_population, n_mol, current_duplicate_mol_iter_rate = mutation.mutate_replicas_populations(
             db_fname=self.out_dbname,
             replicas_populations=self.current_replicas_populations,
             smi_uniq_pool_per_population=self.smi_uniq_pool_per_population,
@@ -807,7 +830,8 @@ class GeneticAlgorithm(object):
         finally:
             conn.close()
 
-    def __create_first_generation(self, max_attempt=30, restart=False, **kwargs):
+
+    def __create_first_generation(self, max_attempt=5, restart=False, **kwargs):
         """Create the first replicas_populations, calculate the replicas_populations's fitness and
         """
 
@@ -893,7 +917,7 @@ class GeneticAlgorithm(object):
                                                     ncpu=self.ncpu)
             logging.debug(f'End crossover db update iteration: {self.n_iteration}')
         # if self.verbose:
-        logging.debug("Iteration: {0}. Fitness: {1}\n".format(self.n_iteration, self.best_popultation()[0]))
+        logging.debug("Iteration: {0}. Fitness: {1}\n".format(self.n_iteration, self.best_population()[0]))
 
     def restore_population_from_db(self):
         # to check/continue interrupted docking
@@ -955,7 +979,7 @@ class GeneticAlgorithm(object):
                 self.n_iteration = 0
                 # add mutation columns
                 # self.__add_db_columns()
-                self.__create_first_generation(**kwargs)
+                self.__create_first_generation(max_attempt=5, **kwargs)
                 logging.info(f'initial iteration created: {self.n_iteration}')
                 # self.pool.close()
                 # self.pool.join()
@@ -964,7 +988,7 @@ class GeneticAlgorithm(object):
             elif self.n_iteration == 0:
                 logging.info(f'Restart initial iteration from: {self.n_iteration}')
                 self.make_docking()
-                self.__create_first_generation(restart=True, **kwargs)
+                self.__create_first_generation(restart=True, max_attempt=5, **kwargs)
                 logging.info(f'initial iteration created: {self.n_iteration}')
                 # self.pool.close()
                 # self.pool.join()
