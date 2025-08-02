@@ -604,8 +604,13 @@ def get_mols_from_smi_db(id_list, id_term='smi', add_sql=None, conn=None, db_fna
         sql += add_sql
     mols = []
     for items in cur.execute(sql, id_list):
-        m = Chem.MolFromSmiles(items[1])
-        # m = Chem.MolFromMolBlock(items[8], removeHs=False)
+        if from_block == 'mol':
+            m = Chem.MolFromMolBlock(items[8], removeHs=False)
+            if m:
+                Chem.AssignStereochemistryFrom3D(m)
+        else:
+            m = Chem.MolFromSmiles(items[1])
+
         if not m:
             logging.warning(f'Molecule {items[1]} cannot be converted to mol object.')
             continue
