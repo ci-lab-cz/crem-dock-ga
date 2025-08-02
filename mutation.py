@@ -40,6 +40,7 @@ def mutate_replicas_populations(db_fname,
                                 pool,
                                 initial_mols_list,
                                 population_size,
+                                scoring, norm_func, n_mol_fitness_terms, plif_protein_fname,
                                 batch_size=100,
                                 **kwargs):
     """
@@ -61,6 +62,7 @@ def mutate_replicas_populations(db_fname,
     """
 
     s = time.time()
+    logging.warning(f'Scoring: {scoring}')
     new_replicas_populations = []
     for n, population in enumerate(replicas_populations):
         population.mutation = []

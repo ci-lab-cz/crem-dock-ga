@@ -741,6 +741,8 @@ class GeneticAlgorithm(object):
             return_duplicates=self.return_duplicates, batch_size=batch_size,
             pool=self.pool, initial_mols_list=self.initial_mols_list,
             population_size=self.population_size,
+            scoring=self.dock_scoring, norm_func=self.norm_func, n_mol_fitness_terms=len(self.terms),
+            plif_protein_fname=self.plif_protein_fname,
             **kwargs)
         logging.debug(f'finish mutate new replicas_populations. Iteration {self.n_iteration}')
 
@@ -794,7 +796,7 @@ class GeneticAlgorithm(object):
                                                                          initial_mols_list=self.initial_mols_list,
                                                                          random_object=self.random_object,
                                                                          return_duplicates=self.return_duplicates,
-                                                                         # scoring=self.dock_scoring,
+                                                                         scoring=self.dock_scoring,
                                                                          mode=self.gen_mode,
                                                                          elitism=self.elitism,
                                                                          max_lifetime=self.max_lifetime,

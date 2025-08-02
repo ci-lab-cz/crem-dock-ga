@@ -45,7 +45,7 @@ def rescore_gnina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_comp
 
         cmd = f'{config["script_file"]} --receptor {config["protein"]} --ligand {ligand_fname} --out {output_fname} ' \
               f'--config {config["protein_setup"]} --exhaustiveness {config["exhaustiveness"]} ' \
-              f'--seed {config["seed"]} --dock_scoring {config["dock_scoring"]} ' \
+              f'--seed {config["seed"]} --scoring {config["scoring"]} ' \
               f'--cpu {ncpu_per_complex} --addH False --cnn_scoring {config["cnn_scoring"]} ' \
               f'--cnn {config["cnn"]} --num_modes 1 --score_only'
 
