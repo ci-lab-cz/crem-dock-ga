@@ -1,4 +1,5 @@
 import argparse
+import itertools
 import logging
 import math
 import os
@@ -61,7 +62,7 @@ class GeneticAlgorithm(object):
                  mutation_rate=0.7, elitism=True, maximise_fitness=True, population_size=10,
                  protonation=None, plif_list=None, protein_h=None, plif_cutoff=1, prefix=None, dock_program='vina',
                  ncpu=1, return_duplicates=True, max_lifetime=10, gen_mode='parallel',
-                 norm_func = 'softmax', stop_if_converged=False, convergence_rate=0.85,
+                 norm_func = 'softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplicate',
                  no_contrib=False, verbose=False, seed=None):
         """Instantiate the Genetic Algorithm.
         :type dock_program: gnina or vina
@@ -93,9 +94,12 @@ class GeneticAlgorithm(object):
         self.norm_func = norm_func
         self.elitism = elitism
 
-        self.convergence_rate = convergence_rate
         self.stop_if_converged = stop_if_converged
+        self.convergence_rate = convergence_rate
+        self.convergence_method = convergence_method
         self.duplicate_mol_rate_iter_count = 0
+        self.current_duplicate_mol_iter_rate = None
+        self.best_dock_score = None
 
 
         self.tautomerization = tautomerization
@@ -740,9 +744,33 @@ class GeneticAlgorithm(object):
             **kwargs)
         logging.debug(f'finish mutate new replicas_populations. Iteration {self.n_iteration}')
 
-        if self.stop_if_converged and duplicate_mol_iter_rate >= self.convergence_rate:
-            self.duplicate_mol_rate_iter_count += 1
-            logging.warning(f'duplicate_mol_rate_iter_count: {self.duplicate_mol_rate_iter_count}')
+        if self.stop_if_converged:
+            self.current_duplicate_mol_iter_rate = current_duplicate_mol_iter_rate
+            if self.convergence_method =='duplicate':
+                if current_duplicate_mol_iter_rate >= self.convergence_rate:
+                    self.duplicate_mol_rate_iter_count += 1
+                else:
+                    self.duplicate_mol_rate_iter_count = 0
+                logging.warning(f'duplicate_mol_rate_iter_count: {self.duplicate_mol_rate_iter_count}')
+
+            elif self.convergence_method =='improvement':
+                new_best_score = self.get_best_dock_score()
+                if self.best_dock_score is not None:
+                    if self.dock_scoring == 'gnina':
+                        if self.best_dock_score >= new_best_score:
+                            self.duplicate_mol_rate_iter_count += 1
+                        else:
+                            self.duplicate_mol_rate_iter_count = 0
+                    if self.dock_scoring in ['vina', 'smina']:
+                        if self.best_dock_score <= new_best_score:
+                            self.duplicate_mol_rate_iter_count += 1
+                        else:
+                            self.duplicate_mol_rate_iter_count = 0
+
+                logging.warning(f'improvement_mol_rate_iter_count: {self.duplicate_mol_rate_iter_count}. '
+                                f'Best score: {self.best_dock_score}. New score: {new_best_score}')
+
+                self.best_dock_score = new_best_score
         else:
             self.duplicate_mol_rate_iter_count = 0
 
@@ -946,10 +974,14 @@ class GeneticAlgorithm(object):
                 logging.info(f'Start iteration: {self.n_iteration}')
                 self.create_next_generation(**kwargs)
                 logging.info(f'Iteration {self.n_iteration} has been completed in {round(time.time() - s, 1)} s')
-                if self.stop_if_converged and self.duplicate_mol_rate_iter_count >= 2:
+                if self.stop_if_converged and ((self.convergence_method =='duplicate' and self.duplicate_mol_rate_iter_count >= 5)
+                                               or (self.convergence_method =='improvement' and self.duplicate_mol_rate_iter_count >= 10)):
                     logging.warning('Run has converged. The stop_if_converged argument is used and '
-                                    f'the duplicate molecules rate for the last 5 iterations '
-                                    f'was more than {self.convergence_rate}. '
+                                    f'the convergence rate condition has exceed {self.duplicate_mol_rate_iter_count} iterations. '
+                                    f'Method: {self.convergence_method}. '
+                                    f'Threshold duplicate molecules rate value: {self.convergence_rate}.'
+                                    f'Last duplicate molecules rate: {self.current_duplicate_mol_iter_rate}. '
+                                    f'Best score: {self.best_dock_score}. '
                                     f'Stop run after {self.n_iteration} iterations')
                     break
                 # self.pool.close()
@@ -981,12 +1013,33 @@ class GeneticAlgorithm(object):
                         population.chromosomes[idx] = Chem.Mol(population.chromosomes[random_dupl_mol_idx])
         cur.close()
 
-    def best_popultation(self):
+    def best_population(self):
         """Return the chromosome with the best fitness in the current
         generation.
         """
         best = self.rank_populations()[0]
         return best.fitness, best.chromosomes
+
+    def get_best_dock_score(self):
+        best_dock_score = None
+        op = 'MAX' if self.dock_scoring == 'gnina' else 'MIN'
+        with sqlite3.connect(self.out_dbname) as conn:
+            cur = conn.cursor()
+            res = cur.execute(f"SELECT {op}(docking_score) FROM mols WHERE mol_fitness > 1e-08;").fetchall()[0]
+            if res and res[0]:
+                best_dock_score = float(res[0])
+        return best_dock_score
+    
+    def get_topN_best_dock_smi(self, N, filt_mol_fitness=False):
+        order = 'DESC' if self.dock_scoring == 'gnina' else 'ASC'
+        filter = 'mol_fitness > 1e-08 AND docking_score IS NOT NULL' if filt_mol_fitness else 'docking_score IS NOT NULL'
+        with sqlite3.connect(self.out_dbname) as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT smi FROM mols WHERE {filter} ORDER BY docking_score {order} LIMIT ?;",
+                (N,))
+            rows = cur.fetchall()
+        return rows
 
     def last_generation(self):
         """Return members of the last generation as a generator function."""
@@ -1014,6 +1067,10 @@ class Population(object):
         self.mutation = []  # list of the tuples (mutate_index, mutated_mol)
         self.idx_to_mutate = []  # list of the tuples (to_mutate_mol_index)
         self.idx_to_crossover = []  # list of the tuples (to_crossover_mol_index)
+        self.best_mol = None
+        self.best_mol_idx = None
+        self.best_mol_set =set()
+        self.best_dock_score = None
 
     def __repr__(self):
         """Return initialised Population representation in human-readable format
@@ -1244,7 +1301,14 @@ def main():
     parser2.add_argument('--convergence_rate', default=0.85, type=float,
                          help='Stop run if --stop_if_converged argument is used '
                               'and rate of duplicate molecules >= --convergence_rate value '
-                              'for 5 last iterations')
+                              'for the 5 last iterations')
+    parser2.add_argument('--convergence_method', default='duplicate', type=str,
+                         choices=['duplicate', 'improvement'],
+                         help='Stop run if --stop_if_converged argument is used.'
+                              'Duplicate method: stop if for the 5 last iterations the duplicates rate'
+                              ' in the population higher than --convergence_rate argument value.'
+                              'Improvement method: Stop if for the last 5 iterations no improvment of docking score were shown.')
+
     parser.add_argument('--no_duplicates', action='store_true', default=False,
                         help='Do not allow generating duplicates candidates which were already generated')
     parser.add_argument('--no_contrib', action='store_true', default=False,
@@ -1383,7 +1447,8 @@ def main():
                          no_contrib=args.no_contrib,
                          norm_func=args.norm_func,
                          stop_if_converged=args.stop_if_converged,
-                         convergence_rate=args.convergence_rate
+                         convergence_rate=args.convergence_rate,
+                         convergence_method=args.convergence_method,
                          )
 
     # gen_params = dict(vars(g))
@@ -1405,10 +1470,15 @@ def main():
     attr = dict(vars(g))
     logging.info(f'Setting {attr}\n')
 
+    s = time.time()
+
     g.run(radius=args.radius, min_freq=args.min_freq,
           replace_cycles=args.replace_cycles,
           max_inc=args.max_inc, min_inc=args.min_inc,
           max_size=args.max_size)
+
+    logging.debug(f'Finish {g.n_iteration} in {round(time.time()-s, 3)} s. \n'
+                  f'Final best docking score ({g.dock_scoring}): {g.get_best_dock_score()}')
 
     # except Exception as e:
     #     logging.exception(e, stack_info=True)
