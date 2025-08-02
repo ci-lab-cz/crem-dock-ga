@@ -622,7 +622,8 @@ def get_mols_from_smi_db(id_list, id_term='smi', add_sql=None, conn=None, db_fna
         m.SetProp('__smi', items[1])
         m.SetDoubleProp('__mw', float(items[3]))
         if items[4] is not None:
-            m.SetDoubleProp('_mol_fitness', round(float(items[4]), 3))
+            m.SetDoubleProp('_mol_fitness', float(items[4]))
+            # m.SetDoubleProp('_mol_fitness', round(float(items[4]), 3))
         if items[5] is not None:
             m.SetDoubleProp('_docking_score', round(float(items[5]), 3))
         if items[2] is not None:

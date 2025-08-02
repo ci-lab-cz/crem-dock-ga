@@ -10,9 +10,9 @@ import sqlite3
 from collections import defaultdict
 
 def add_fitness_term(mol_fitness, n, value_scaled_new):
-    return round((mol_fitness**n * value_scaled_new)**(1 / (n + 1)), 3)
+    return (mol_fitness**n * value_scaled_new)**(1 / (n + 1))
 
-def update_fitness_with_docking(mol_fitness, n, docking_value_scaled):
+def update_fitness_with_docking(docking_value_scaled, mol_fitness, n):
     dock_fitness_value_scale_pow1 = add_fitness_term(mol_fitness=mol_fitness, n=n,
                                                value_scaled_new=docking_value_scaled)
     full_fitness_value = add_fitness_term(mol_fitness=dock_fitness_value_scale_pow1, n=n + 1,
@@ -32,6 +32,7 @@ def softmax_gnina(scores, alpha=1.0, best_score=None):
         best_score = np.max(scaled)
     exps = np.exp(np.array(scaled-best_score).astype(float))
     return exps / np.sum(exps)
+
 # check zero value
 def softmax(scores, scoring):
     if scoring == 'gnina':
@@ -64,7 +65,7 @@ def _piecewise_asym_sigmoid(s, mu1, mu2, tau1, tau2, score_best, score_node,
         raw_worst = 1 / (1 + np.exp(sign * (score_worst - mu2) / tau2))
         scaled_value = (raw - raw_worst) / (raw_node - raw_worst) * 0.5
 
-    return max(scaled_value, 0.0000001)
+    return max(scaled_value, 1e-07)
 
 
 def piecewise_asym_sigmoid(scores, scoring, pool):
@@ -150,9 +151,9 @@ def calculate_full_fitness(parents_and_children_list, n_mol_fitness_terms, scori
         if not m.HasProp('_docking_score'):
             continue
         if n_mol_fitness_terms > 0:
-            if not m.HasProp('_mol_fitness') or m.GetDoubleProp('_mol_fitness') < 0:
+            if not m.HasProp('_mol_fitness'): # or m.GetDoubleProp('_mol_fitness') < 0:
                 continue
-            mol_fitness.append(round(m.GetDoubleProp('_mol_fitness'), 3))
+            mol_fitness.append(m.GetDoubleProp('_mol_fitness'))
         mols.append(m)
         docking_scores.append(round(m.GetDoubleProp('_docking_score'), 3))
 
@@ -163,13 +164,14 @@ def calculate_full_fitness(parents_and_children_list, n_mol_fitness_terms, scori
         docking_scaled = piecewise_asym_sigmoid(scores=docking_scores, scoring=scoring, pool=pool)
     logging.debug(f'Finish dynamic fitness calculation in {round(time.time()-s, 3)} s for {norm_func}')
 
-
-    if n_mol_fitness_terms == 0:
+    # logging.debug(f'Mol fitness sum: {sum(mol_fitness)} equals 0 {sum(mol_fitness) == 0}')
+    if not mol_fitness: #or sum(mol_fitness) == 0:
         return np.array([[m,s] for m,s in zip(mols, docking_scaled)])
 
     res = []
     s = time.time()
-    for k, full_fitness_value in enumerate(pool.starmap(partial(update_fitness_with_docking, n=n_mol_fitness_terms), [(i,j) for i,j in zip(docking_scaled, mol_fitness)])):
+    for k, full_fitness_value in enumerate(pool.starmap(partial(update_fitness_with_docking, n=n_mol_fitness_terms),
+                                                        [(i,j) for i,j in zip(docking_scaled, mol_fitness)])):
         res.append([mols[k], full_fitness_value])
     logging.debug(f'Finish full fitness calculation in {round(time.time() - s, 3)} s')
 
@@ -241,7 +243,7 @@ def _return_fitness_gene_function_with_molids(terms, fitness_function, dynamic_s
     :return:
     """
     mol_name = terms[0]
-    fitness = max(fitness_function(terms=terms[1], cutoff=cutoff, dynamic_sigmoid_param_dict=dynamic_sigmoid_param_dict), 0)
+    fitness = fitness_function(terms=terms[1], cutoff=cutoff, dynamic_sigmoid_param_dict=dynamic_sigmoid_param_dict)#, 1e-08)
     return mol_name, fitness
 
 def update_gene_fitness(db_fname, ncpu, dynamic_sigmoid_param_dict, terms, plif_cutoff,
@@ -284,7 +286,7 @@ def update_gene_fitness(db_fname, ncpu, dynamic_sigmoid_param_dict, terms, plif_
 
             if update_db:
                 all_smiles = list(chain.from_iterable(cur.execute(
-                    f"SELECT smi FROM mols WHERE (mol_fitness > 0 OR mol_fitness IS NULL) AND mol_block IS NOT NULL")))
+                    f"SELECT smi FROM mols WHERE (mol_fitness > 1e-08 OR mol_fitness IS NULL) AND mol_block IS NOT NULL")))
                 mols_terms = {i[0]: {k: j for k, j in zip(terms, i[1:])} for i in
                               database.get_terms_for_smi(conn=conn,
                                                          smi_list=all_smiles, terms=['id'] + terms)}

@@ -630,7 +630,7 @@ class GeneticAlgorithm(object):
 
         n_required_mols = self.population_replicas * self.population_size
 
-        initial_data = [mol for mol in start_data.copy() if (not mol.HasProp('_mol_fitness') or mol.GetDoubleProp('_mol_fitness') >= 0)]
+        initial_data = [mol for mol in start_data.copy() if (not mol.HasProp('_mol_fitness') or mol.GetDoubleProp('_mol_fitness') > 1e-08)]
         # initial_data = []
         # self.initial_data = initial_data  # [] # if one don't want to include input mols in initial iteration, but only put mutations
         # TODO if add initial mols to all populations?
@@ -1101,9 +1101,11 @@ def fitness_gene(terms, dynamic_sigmoid_param_dict, cutoff=None):
     for term_key, value in terms.items():
         if cutoff and term_key in cutoff:
             if dynamic_sigmoid_param_dict[term_key]['curve_rate'] > 0 and value < cutoff[term_key]:
-                return -100
+                return 1e-08
+                # return -100
             if dynamic_sigmoid_param_dict[term_key]['curve_rate'] < 0 and value > cutoff[term_key]:
-                return -100
+                return 1e-08
+                # return -100
 
         # if term_key == 'docking_score':
             # value_scaled = max(piecewise_asym_sigmoid(s=value,
@@ -1118,7 +1120,7 @@ def fitness_gene(terms, dynamic_sigmoid_param_dict, cutoff=None):
         # else:
         value_scaled = max(logistic_func(value,
                                          k=dynamic_sigmoid_param_dict[term_key]['curve_rate'],
-                                         midpoint=dynamic_sigmoid_param_dict[term_key]['midpoint']), 0.0000001)
+                                         midpoint=dynamic_sigmoid_param_dict[term_key]['midpoint']), 1e-07)
         values_scaled.append(value_scaled)
         if term_key == 'docking_score' and len(terms) > 1:
             values_scaled.append(value_scaled)
@@ -1149,7 +1151,7 @@ def fitness_func(chromosomes):
     # multiply, square
 
     # median_fitness_genes = np.median([float(i.GetProp('_mol_fitness)) for i in chromosomes])
-    mean_fitness_genes = np.mean([float(i.GetProp('_mol_fitness')) for i in chromosomes])
+    mean_fitness_genes = np.mean([i.GetDoubleProp('_mol_fitness') for i in chromosomes])
     # median_diversity = calc_median_diversity(chromosomes)
 
     # return round(pow(mean_fitness_genes*mean_fitness_genes * median_diversity, 1/3), 3)
