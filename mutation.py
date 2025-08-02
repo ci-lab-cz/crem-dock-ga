@@ -322,6 +322,13 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
     return return_res_list
 
 
+def check_if_dupl(smi, smi_uniq_set, return_dupl):
+    if smi_uniq_set and not return_dupl and smi in smi_uniq_set:
+        # logging.debug(f'Skip duplicated mol')
+        return True
+    else:
+        return False
+
 def mutate_molecule(mol_to_mutate_withHs, n_iteration,
                physchem_range_dict, prefix,
                batch_size=10, return_n_mol=1,  # max_size=None,
@@ -347,12 +354,6 @@ def mutate_molecule(mol_to_mutate_withHs, n_iteration,
     :param kwargs:
     :return:
     """
-    def check_if_dupl(smiles, smi_uniq_set, return_dupl):
-        if smi_uniq_set and not return_dupl and smiles in smi_uniq_set:
-            # logging.debug(f'Skip duplicated mol')
-            return True
-        else:
-            return False
 
     if start_time is None:
         start_time = time.time()
@@ -398,7 +399,7 @@ def mutate_molecule(mol_to_mutate_withHs, n_iteration,
 
         if mutated_mol:
             smi = Chem.MolToSmiles(Chem.RemoveHs(mutated_mol), isomericSmiles=True)
-            if check_if_dupl(smiles=smi, smi_uniq_set=smi_uniq_set_per_1_population, return_dupl=return_duplicates):
+            if check_if_dupl(smi=smi, smi_uniq_set=smi_uniq_set_per_1_population, return_dupl=return_duplicates):
                 duplicate_smi_list.append(smi)
                 continue
 
@@ -435,7 +436,7 @@ def mutate_molecule(mol_to_mutate_withHs, n_iteration,
                 logging.warning(f"Duplicated mutation: {prepared_smi} {mol_to_mutate_withHs.GetProp('__smi')} ")
                 continue
 
-            if check_if_dupl(smiles=prepared_smi, smi_uniq_set=smi_uniq_set_per_1_population, return_dupl=return_duplicates):
+            if check_if_dupl(smi=prepared_smi, smi_uniq_set=smi_uniq_set_per_1_population, return_dupl=return_duplicates):
                 duplicate_smi_list.append(prepared_smi)
                 continue
 
@@ -492,6 +493,8 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
     :return:
     """
 
+    logging.warning(f'Scoring: {scoring}')
+
     if mode == 'survival':
         # T_pi = 0.97
         # T = T_overall
@@ -516,7 +519,7 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
 
                     children_smi_list.append(child_smi)
 
-            children_mols = database.get_mol_from_db(conn=conn, id_list=children_smi_list, id_term='smi')
+            children_mols = database.get_mols_from_smi_db(conn=conn, id_list=children_smi_list, id_term='smi')
 
             # median_tanimoto = molecules.calc_median_diversity(parents_mols)
 
@@ -531,8 +534,11 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
             if len(mols_with_fitness) < population_size:
                 diff = population_size - len(mols_with_fitness)
                 logging.debug(f'Not enough unique candidates. Add random duplicate mols: {diff} to population')
-                dupl_rand_mols_with_fitness = list(random_object.choice(mols_with_fitness, size=diff, replace=False))
-                mols_with_fitness.extend(dupl_rand_mols_with_fitness)
+                dupl_rand_mols_with_fitness = list(random_object.choice(mols_with_fitness, size=diff, replace=True))
+
+                mols_with_fitness = np.concatenate(
+                    (mols_with_fitness, dupl_rand_mols_with_fitness),
+                    axis=0)
 
             median_lifetime = np.median([i.GetIntProp('__lifetime') for i in parents_mols])
             logging.debug(f'median lifetime: {median_lifetime}')
@@ -612,7 +618,7 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
             # children_smi_list = set(population.chromosomes[population.mutation[:, 1]])
             # children_mols = database.get_mol_from_db(conn=conn, id_list=list(set(parents_smi_list+children_smi_list)), id_term='smi')
             parents_and_children_smilist = list(set(parents_smi_list+children_smi_list))
-            parents_and_children_list = database.get_mol_from_db(conn=conn, id_list=parents_and_children_smilist, id_term='smi')
+            parents_and_children_list = database.get_mols_from_smi_db(conn=conn, id_list=parents_and_children_smilist, id_term='smi')
             mols_with_fitness = dynamic_fitness.calculate_full_fitness(
                 parents_and_children_list=parents_and_children_list,
                 n_mol_fitness_terms=n_mol_fitness_terms,
@@ -902,7 +908,6 @@ def __get_idxs_in_population_to_mutate_or_to_crossover_child(population, n, muta
     """
     idxs = list(range(len(population.chromosomes)))
     idxs_to_mutate = random_object.choice(idxs, size=int(mutation_rate * len(idxs)), replace=False)
-
     idxs_in_population_to_crossover = [(n, i) for i in idxs if i not in idxs_to_mutate]
     idxs_in_population_to_mutate = [(n, i) for i in idxs_to_mutate]
 
