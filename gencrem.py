@@ -33,6 +33,7 @@ from auxiliary import init_worker
 import warnings
 warnings.filterwarnings("ignore", category=UserWarning)
 
+import multiprocessing.pool as mp_pool
 ctx = get_context("fork")
 
 def get_pool(ncpu: int):
@@ -214,7 +215,7 @@ class GeneticAlgorithm(object):
         """
         Protonate, make docking and update db
         """
-        if self.pool:
+        if self.pool and self.pool._state not in (mp_pool.CLOSE, mp_pool.TERMINATE):
             self.pool.close()
             self.pool.join()
             self.pool = None
@@ -311,7 +312,7 @@ class GeneticAlgorithm(object):
 
         finally:
             conn.close()
-            if self.pool is None:
+            if self.pool and self.pool._state in (mp_pool.CLOSE, mp_pool.TERMINATE):
                 logging.warning('reset pool')
                 self.pool = get_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
 
@@ -898,7 +899,7 @@ class GeneticAlgorithm(object):
                                                                    dock_scoring=self.dock_scoring)
                 self.assign_atom_contribution()
         finally:
-            if self.pool is not None:
+            if self.pool._state not in (mp_pool.CLOSE, mp_pool.TERMINATE):
                 self.pool.close()
                 self.pool.join()
 
@@ -956,7 +957,7 @@ class GeneticAlgorithm(object):
                 # _POOL = None
 
         finally:
-            if self.pool is not None:
+            if self.pool and self.pool._state not in (mp_pool.CLOSE, mp_pool.TERMINATE):
                 self.pool.close()
                 self.pool.join()
                 # _POOL = None

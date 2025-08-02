@@ -285,6 +285,8 @@ def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1
             rmsd_values.append(rms_res)
     logging.debug('end rmsd calculation')
 
+    pool.close()
+    pool.join()
     pool = None
 
     cur.executemany("""UPDATE mols
@@ -300,10 +302,10 @@ def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1
     if plif_ref is not None:
         plif_sim_list = []
         logging.debug('start prolif calculation')
-        with Pool(ncpu) as pool:
+        with Pool(ncpu) as p:
             try:
                 ref_df = pd.DataFrame(data={item: True for item in plif_ref}, index=['reference'])
-                for mol_id, sim in pool.imap_unordered(partial(plif.plif_similarity,
+                for mol_id, sim in p.imap_unordered(partial(plif.plif_similarity,
                                                                plif_protein_fname=plif_protein_fname,
                                                                plif_ref_df=ref_df), mols):
                     plif_sim_list.append((sim, mol_id))

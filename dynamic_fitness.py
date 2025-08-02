@@ -6,7 +6,6 @@ import numpy as np
 
 import database
 import logging
-# import multiprocessing, logging; multiprocessing.log_to_stderr(logging.DEBUG)
 import sqlite3
 from collections import defaultdict
 
