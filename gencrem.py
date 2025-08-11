@@ -97,8 +97,8 @@ class GeneticAlgorithm(object):
         self.stop_if_converged = stop_if_converged
         self.convergence_rate = convergence_rate
         self.convergence_method = convergence_method
-        self.duplicate_mol_rate_iter_count = 0
-        self.current_duplicate_mol_iter_rate = None
+        self.duplication_mol_rate_iter_count = 0
+        self.current_duplication_mol_iter_rate = None
         self.best_dock_score = None
 
 
@@ -776,34 +776,34 @@ class GeneticAlgorithm(object):
         logging.debug(f'finish mutate new replicas_populations. Iteration {self.n_iteration}')
 
         if self.stop_if_converged:
-            self.current_duplicate_mol_iter_rate = current_duplicate_mol_iter_rate
-            if self.convergence_method =='duplicate':
-                if current_duplicate_mol_iter_rate >= self.convergence_rate:
-                    self.duplicate_mol_rate_iter_count += 1
+            self.current_duplication_mol_iter_rate = current_duplication_mol_iter_rate
+            if self.convergence_method =='duplication':
+                if current_duplication_mol_iter_rate >= self.convergence_rate:
+                    self.duplication_mol_rate_iter_count += 1
                 else:
-                    self.duplicate_mol_rate_iter_count = 0
-                logging.warning(f'duplicate_mol_rate_iter_count: {self.duplicate_mol_rate_iter_count}')
+                    self.duplication_mol_rate_iter_count = 0
+                logging.warning(f'duplication_mol_rate_iter_count: {self.duplication_mol_rate_iter_count}')
 
             elif self.convergence_method =='improvement':
                 new_best_score = self.get_best_dock_score()
                 if self.best_dock_score is not None:
                     if self.dock_scoring == 'gnina':
                         if self.best_dock_score >= new_best_score:
-                            self.duplicate_mol_rate_iter_count += 1
+                            self.duplication_mol_rate_iter_count += 1
                         else:
-                            self.duplicate_mol_rate_iter_count = 0
+                            self.duplication_mol_rate_iter_count = 0
                     if self.dock_scoring in ['vina', 'smina']:
                         if self.best_dock_score <= new_best_score:
-                            self.duplicate_mol_rate_iter_count += 1
+                            self.duplication_mol_rate_iter_count += 1
                         else:
-                            self.duplicate_mol_rate_iter_count = 0
+                            self.duplication_mol_rate_iter_count = 0
 
-                logging.warning(f'improvement_mol_rate_iter_count: {self.duplicate_mol_rate_iter_count}. '
+                logging.warning(f'improvement_mol_rate_iter_count: {self.duplication_mol_rate_iter_count}. '
                                 f'Best score: {self.best_dock_score}. New score: {new_best_score}')
 
                 self.best_dock_score = new_best_score
         else:
-            self.duplicate_mol_rate_iter_count = 0
+            self.duplication_mol_rate_iter_count = 0
 
         self.current_replicas_populations = new_replicas_population
         self.smi_uniq_pool_per_population = new_smi_uniq_pool_per_population
@@ -1006,13 +1006,13 @@ class GeneticAlgorithm(object):
                 logging.info(f'Start iteration: {self.n_iteration}')
                 self.create_next_generation(**kwargs)
                 logging.info(f'Iteration {self.n_iteration} has been completed in {round(time.time() - s, 1)} s')
-                if self.stop_if_converged and ((self.convergence_method =='duplicate' and self.duplicate_mol_rate_iter_count >= 5)
-                                               or (self.convergence_method =='improvement' and self.duplicate_mol_rate_iter_count >= 10)):
+                if self.stop_if_converged and ((self.convergence_method =='duplication' and self.duplication_mol_rate_iter_count >= 5)
+                                               or (self.convergence_method =='improvement' and self.duplication_mol_rate_iter_count >= 10)):
                     logging.warning('Run has converged. The stop_if_converged argument is used and '
-                                    f'the convergence rate condition has exceed {self.duplicate_mol_rate_iter_count} iterations. '
+                                    f'the convergence rate condition has exceed {self.duplication_mol_rate_iter_count} iterations. '
                                     f'Method: {self.convergence_method}. '
-                                    f'Threshold duplicate molecules rate value: {self.convergence_rate}.'
-                                    f'Last duplicate molecules rate: {self.current_duplicate_mol_iter_rate}. '
+                                    f'Threshold duplication molecules rate value: {self.convergence_rate}.'
+                                    f'Last duplication molecules rate: {self.current_duplication_mol_iter_rate}. '
                                     f'Best score: {self.best_dock_score}. '
                                     f'Stop run after {self.n_iteration} iterations')
                     break
@@ -1332,12 +1332,12 @@ def main():
                               'and cannot find more new solutions')
     parser2.add_argument('--convergence_rate', default=0.85, type=float,
                          help='Stop run if --stop_if_converged argument is used '
-                              'and rate of duplicate molecules >= --convergence_rate value '
+                              'and rate of duplicated molecules >= --convergence_rate value '
                               'for the 5 last iterations')
-    parser2.add_argument('--convergence_method', default='duplicate', type=str,
-                         choices=['duplicate', 'improvement'],
+    parser2.add_argument('--convergence_method', default='duplication', type=str,
+                         choices=['duplication', 'improvement'],
                          help='Stop run if --stop_if_converged argument is used.'
-                              'Duplicate method: stop if for the 5 last iterations the duplicates rate'
+                              'duplication method: stop if for the 5 last iterations the duplicates rate'
                               ' in the population higher than --convergence_rate argument value.'
                               'Improvement method: Stop if for the last 5 iterations no improvment of docking score were shown.')
 
