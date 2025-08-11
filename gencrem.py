@@ -171,24 +171,24 @@ class GeneticAlgorithm(object):
 
         self.maximise_fitness = maximise_fitness
 
-        self.terms_minimize = ['mw', 'logp', 'rtb']
-        self.terms_maximize = ['plif_sim']
+        self.terms_to_minimize = ['mw', 'logp', 'rtb' , 'rmsd']
+        self.terms_to_maximize = ['plif_sim']
 
         dock_config = easydock_parse_config(config_fname=config)
 
         self.dock_program = dock_program
         if dock_program == 'gnina' and 'cnn_scoring' in dock_config and dock_config['cnn_scoring'].lower() != 'none':
-            self.terms_maximize.append('docking_score')
+            self.terms_to_maximize.append('docking_score')
             self.dock_scoring = 'gnina'
         else:
-            self.terms_minimize.append('docking_score')
+            self.terms_to_minimize.append('docking_score')
             if dock_program == 'vina':
                 self.dock_scoring = 'vina'
             else:
                 self.dock_scoring = 'smina'
 
-        logging.debug(f'Terms to maximize: {self.terms_maximize}')
-        logging.debug(f'Terms to minimize: {self.terms_minimize}')
+        logging.debug(f'Terms to maximize: {self.terms_to_maximize}')
+        logging.debug(f'Terms to minimize: {self.terms_to_minimize}')
 
         # self.terms = ['docking_score']
         self.terms = []
