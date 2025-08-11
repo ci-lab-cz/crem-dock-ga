@@ -174,7 +174,7 @@ class GeneticAlgorithm(object):
         self.terms_to_minimize = ['mw', 'logp', 'rtb' , 'rmsd']
         self.terms_to_maximize = ['plif_sim']
 
-        dock_config = easydock_parse_config(config_fname=config)
+        dock_config = database.parse_config(config_fname=config)
 
         self.dock_program = dock_program
         if dock_program == 'gnina' and 'cnn_scoring' in dock_config and dock_config['cnn_scoring'].lower() != 'none':
