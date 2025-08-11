@@ -149,7 +149,6 @@ class GeneticAlgorithm(object):
         self.protonation = protonation
         self.plif_list = plif_list
         self.plif_protein_fname = protein_h
-        self.plif_cutoff = plif_cutoff
 
         self.ncpu = ncpu
 
@@ -168,7 +167,7 @@ class GeneticAlgorithm(object):
         self.fitness_population_function = fitness_population_function
         self.fitness_chromosome_function = fitness_chromosome_function
 
-        self.dynamic_sigmoid_param_dict = {'midpoint': {}, 'curve_rate': {}}
+        self.sigmoid_param_dict = {'midpoint': {}, 'curve_rate': {}}
 
         self.maximise_fitness = maximise_fitness
 
@@ -198,9 +197,7 @@ class GeneticAlgorithm(object):
         if max_rmsd:
             self.terms.append('rmsd')
 
-        self.max_rmsd = max_rmsd
-        self.plif_cutoff = plif_cutoff
-        self.plif_list = plif_list
+        self.cutoff_dict = {'plif_sim': plif_cutoff, 'rmsd': max_rmsd}
 
         logging.info(f'Fitness terms: {self.terms}')
 
