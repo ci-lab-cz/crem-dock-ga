@@ -27,7 +27,6 @@ import get_atom_contribution
 import mutation
 from arg_types import cpu_type, filepath_type
 
-from easydock.gnina_dock import __parse_config as easydock_parse_config
 import yaml
 from auxiliary import init_worker
 
@@ -35,6 +34,7 @@ import warnings
 warnings.filterwarnings("ignore", category=UserWarning)
 
 import multiprocessing.pool as mp_pool
+
 ctx = get_context("fork")
 
 def get_pool(ncpu: int):
@@ -57,7 +57,7 @@ class GeneticAlgorithm(object):
     def __init__(self, source_fname, out_dbname, crem_dbname, fitness_population_function,
                  fitness_chromosome_function,
                  config, mol_dock_func, priority_func, tautomerization,
-                 max_mw=450, max_rmsd=2, max_rtb=4, max_logp=6, max_tpsa=120,
+                 max_mw=450, max_rmsd=None, max_rtb=4, max_logp=6, max_tpsa=120,
                  dask_client=None, population_replicas=1, generations=10,
                  mutation_rate=0.7, elitism=True, maximise_fitness=True, population_size=10,
                  protonation=None, plif_list=None, protein_h=None, plif_cutoff=1, prefix=None, dock_program='vina',
@@ -254,8 +254,11 @@ class GeneticAlgorithm(object):
             dock_in_parallel = max(self.ncpu // ncpu_per_complex, 1)
             dock_in_parallel= dock_in_parallel +1 if dock_in_parallel>1 else dock_in_parallel
 
+            logging.debug(f'calc dock param: ncpu_per_complex:{ncpu_per_complex} '
+                          f'dock_in_parallel: {dock_in_parallel} ')
+
             if not rescore_only:
-                config = easydock_parse_config(self.config)
+                config = database.parse_config(self.config)
                 config['ncpu'] = ncpu_per_complex+4
 
                 try:
@@ -263,6 +266,10 @@ class GeneticAlgorithm(object):
                                                      dir=os.path.dirname(self.out_dbname), mode='w',
                                                      encoding='utf-8', delete=False) as tmp_config_file:
                         yaml.dump(config, tmp_config_file)  # , default_flow_style = False)
+
+                        logging.debug(f'config: {config} {tmp_config_file.name}')
+
+
 
                         n = 0
                         for mol_id, res in docking(mols,
@@ -276,8 +283,7 @@ class GeneticAlgorithm(object):
                                 eadb.update_db(db_conn=conn, mol_id=mol_id, data=res)
                 finally:
                     os.remove(tmp_config_file.name)
-
-                logging.debug(f'iteration {self.n_iteration}, end docking for {n} mols '
+                    logging.debug(f'iteration {self.n_iteration}, end docking for {n} mols '
                               f'in {round(time.time()-s ,3)} s')
 
             else:
