@@ -702,3 +702,12 @@ def check_insert_data_for_duplicates_in_db(conn, data, n_mol, n_iteration, prefi
         uniq_smi_list.append(data_mol[2])
 
     return uniq_data_list, uniq_smi_list, n_mol
+
+
+
+def parse_config(config_fname):
+    with open(config_fname) as f:
+        config = yaml.safe_load(f)
+
+    return config
+
