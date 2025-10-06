@@ -13,10 +13,11 @@ def add_fitness_term(mol_fitness, n, value_scaled_new):
     return (mol_fitness**n * value_scaled_new)**(1 / (n + 1))
 
 def update_fitness_with_docking(docking_value_scaled, mol_fitness, n):
-    dock_fitness_value_scale_pow1 = add_fitness_term(mol_fitness=mol_fitness, n=n,
-                                               value_scaled_new=docking_value_scaled)
-    full_fitness_value = add_fitness_term(mol_fitness=dock_fitness_value_scale_pow1, n=n + 1,
-                                        value_scaled_new=docking_value_scaled)
+    dock_fitness_value_scale_sqrt = np.sqrt(docking_value_scaled)
+    full_fitness_value = add_fitness_term(mol_fitness=mol_fitness, n=n,
+                                        value_scaled_new=dock_fitness_value_scale_sqrt)
+    logging.warning(f'Scaling: docking_value_scaled:{docking_value_scaled} mol_fitness:{mol_fitness} full:{full_fitness_value}')
+
     return full_fitness_value
 
 def softmax_vina(scores, alpha=1.0, best_score=None):
@@ -135,14 +136,14 @@ def piecewise_asym_sigmoid(scores, scoring, pool):
     #     return (raw - raw_worst) / (raw_node - raw_worst) * 0.5
 
     # value_scaled = max(piecewise_asym_sigmoid(s=value,
-    #                                           mu1=dynamic_sigmoid_param_dict['docking_score']['mu1'],
-    #                                           mu2=dynamic_sigmoid_param_dict['docking_score']['mu2'],
-    #                                           tau1=dynamic_sigmoid_param_dict['docking_score']['tau1'],
-    #                                           tau2=dynamic_sigmoid_param_dict['docking_score']['tau2'],
-    #                                           score_best=dynamic_sigmoid_param_dict['docking_score']['score_best'],
-    #                                           score_node=dynamic_sigmoid_param_dict['docking_score']['score_node'],
-    #                                           score_worst=dynamic_sigmoid_param_dict['docking_score']['score_worst'],
-    #                                           sign=dynamic_sigmoid_param_dict['docking_score']['sign']), 0.0000001)
+    #                                           mu1=sigmoid_param_dict['docking_score']['mu1'],
+    #                                           mu2=sigmoid_param_dict['docking_score']['mu2'],
+    #                                           tau1=sigmoid_param_dict['docking_score']['tau1'],
+    #                                           tau2=sigmoid_param_dict['docking_score']['tau2'],
+    #                                           score_best=sigmoid_param_dict['docking_score']['score_best'],
+    #                                           score_node=sigmoid_param_dict['docking_score']['score_node'],
+    #                                           score_worst=sigmoid_param_dict['docking_score']['score_worst'],
+    #                                           sign=sigmoid_param_dict['docking_score']['sign']), 0.0000001)
 
 
 def calculate_full_fitness(parents_and_children_list, n_mol_fitness_terms, scoring, pool, norm_func='softmax'):
@@ -157,6 +158,8 @@ def calculate_full_fitness(parents_and_children_list, n_mol_fitness_terms, scori
         mols.append(m)
         docking_scores.append(round(m.GetDoubleProp('_docking_score'), 3))
 
+    if not docking_scores:
+        return []
     s = time.time()
     if norm_func == 'softmax':
         docking_scaled = softmax(scores=docking_scores, scoring=scoring)
@@ -164,8 +167,7 @@ def calculate_full_fitness(parents_and_children_list, n_mol_fitness_terms, scori
         docking_scaled = piecewise_asym_sigmoid(scores=docking_scores, scoring=scoring, pool=pool)
     logging.debug(f'Finish dynamic fitness calculation in {round(time.time()-s, 3)} s for {norm_func}')
 
-    # logging.debug(f'Mol fitness sum: {sum(mol_fitness)} equals 0 {sum(mol_fitness) == 0}')
-    if not mol_fitness: #or sum(mol_fitness) == 0:
+    if len(mol_fitness) == 0: #or sum(mol_fitness) == 0:
         return np.array([[m,s] for m,s in zip(mols, docking_scaled)])
 
     res = []
@@ -180,13 +182,16 @@ def calculate_full_fitness(parents_and_children_list, n_mol_fitness_terms, scori
     #     # full_fitness_value = update_fitness_with_docking(mol_fitness=dock_fitness_value_scale1, n=n_mol_fitness_terms + 1, value_scaled_new=docking_value_scaled)
     #     res.append([m, full_fitness_value])
 
-    logging.debug(f'Check mol_fitness: {mol_fitness}, dock_scores: {docking_scores}, probs: {res}')
+    logging.debug(f'Check mol_fitness: {mol_fitness}, dock_scores: {docking_scores} ' #, probs: {res} '
+                  f'probs: {[i[1] for i in res]}')
 
     return np.array(res)
 
+def scale_plif(x, threshold, k=3):
+    return (x - threshold) / k + (threshold - 0)
 
-def get_dynamic_sigmoid_param_dict(conn, terms, terms_maximize, terms_minimize,
-                                   plif_cutoff, max_rmsd):
+def get_sigmoid_param_dict(db_fname, terms, terms_maximize, terms_minimize,
+                           cutoff_dict):
     """
 
     :param conn:
@@ -198,27 +203,25 @@ def get_dynamic_sigmoid_param_dict(conn, terms, terms_maximize, terms_minimize,
     :return:
     """
     dynamic_sigmoid_param_dict = defaultdict(dict) #'midpoint': {}, 'curve_rate': {}
-    min_values, max_values = database.get_min_max_terms(conn, terms)
-    res_dict_min = {term: value for term, value in zip(terms, min_values)}
-    res_dict_max = {term: value for term, value in zip(terms, max_values)}
 
     for term in terms:
-        if term == 'docking_score':
+        if term in ['docking_score', 'plif_sim']:
             continue
 
+        if term == 'rmsd':
+            midpoint = cutoff_dict['rmsd']+0.2
         else:
-            if term == 'plif_sim':
-                midpoint = np.mean([plif_cutoff, res_dict_max[term]])
-            elif term == 'rmsd':
-                midpoint = max_rmsd + 0.1
-            else:
-                midpoint = np.mean([res_dict_min[term], res_dict_max[term]])
+            with sqlite3.connect(db_fname) as conn:
+                min_values, max_values = database.get_min_max_terms(conn, terms)
+            res_dict_min = {term: value for term, value in zip(terms, min_values)}
+            res_dict_max = {term: value for term, value in zip(terms, max_values)}
+            midpoint = np.mean([res_dict_min[term], res_dict_max[term]])
 
-            dynamic_sigmoid_param_dict[term]['midpoint'] = midpoint
+        dynamic_sigmoid_param_dict[term]['midpoint'] = midpoint
 
-        # dynamic_sigmoid_param_dict['curve_rate'][term] = -5
+        # sigmoid_param_dict['curve_rate'][term] = -5
         # if res_dict_min[term] != res_dict_max[term]:
-        #     dynamic_sigmoid_param_dict['curve_rate'][term] = get_optimal_curve_rate(x_worst = res_dict_max[term],
+        #     sigmoid_param_dict['curve_rate'][term] = get_optimal_curve_rate(x_worst = res_dict_max[term],
         #                                                                         x_best = res_dict_min[term],
         #                                                                         midpoint=midpoint,
         #                                                                         max_activation_value=0.9)
@@ -228,95 +231,148 @@ def get_dynamic_sigmoid_param_dict(conn, terms, terms_maximize, terms_minimize,
         if term in terms_maximize:
             dynamic_sigmoid_param_dict[term]['curve_rate'] = 5 #5
         if term == 'rmsd':
-            # dynamic_sigmoid_param_dict['curve_rate'][term] = -10000
+            # sigmoid_param_dict['curve_rate'][term] = -10000
             dynamic_sigmoid_param_dict[term]['curve_rate'] = -10
+        # if term == 'plif_sim':
+        #     sigmoid_param_dict[term]['curve_rate'] = 2
 
     return dynamic_sigmoid_param_dict
 
 
 
-def _return_fitness_gene_function_with_molids(terms, fitness_function, dynamic_sigmoid_param_dict, cutoff):
+def _return_fitness_gene_function_with_molids(terms, fitness_function,
+                                              sigmoid_param_dict,
+                                              terms_to_minimize, terms_to_maximize,
+                                              cutoff_dict):
     """
 
     :param terms:
     :param fitness_function:
-    :param dynamic_sigmoid_param_dict:
+    :param sigmoid_param_dict:
     :param cutoff:
     :return:
     """
     mol_name = terms[0]
-    fitness = fitness_function(terms=terms[1], cutoff=cutoff, dynamic_sigmoid_param_dict=dynamic_sigmoid_param_dict)#, 1e-08)
+    fitness = fitness_function(terms=terms[1], cutoff_dict=cutoff_dict, sigmoid_param_dict=sigmoid_param_dict,
+                               terms_to_minimize=terms_to_minimize,
+                               terms_to_maximize=terms_to_maximize)#, 1e-08)
     return mol_name, fitness
 
-def update_gene_fitness(db_fname, ncpu, dynamic_sigmoid_param_dict, terms, plif_cutoff,
-                        fitness_chromosome_function, max_rmsd, terms_minimize, terms_maximize,
-                        iteration, update_db, pool, molids=None):
+
+def calc_and_save_mol_fitness(db_fname, sigmoid_param_dict,
+                              terms, cutoff_dict,
+                              fitness_chromosome_function,
+                              terms_to_minimize, terms_to_maximize,
+                              pool, molids=None):
     """
 
     :param db_fname:
     :param ncpu:
-    :param dynamic_sigmoid_param_dict:
+    :param sigmoid_param_dict:
     :param terms:
-    :param plif_cutoff:
+    :param cutoff_dict:
     :param fitness_chromosome_function:
-    :param max_rmsd:
-    :param terms_minimize:
-    :param terms_maximize:
+    :param terms_to_minimize:
+    :param terms_to_maximize:
     :param molids:
     :return:
     """
-    conn = sqlite3.connect(db_fname)
-    try:
+    with sqlite3.connect(db_fname) as conn:
         cur = conn.cursor()
-        # update fitness only for new docked mols
+        # update fitness only for new docked molecules
         if not molids:
             iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
             molids = database.get_docked_mol_ids(conn, iteration)
 
-        # update max-min values of terms after mutation and docking
-        dynamic_sigmoid_param_dict_tmp = get_dynamic_sigmoid_param_dict(conn=conn, terms=terms, terms_maximize=terms_maximize,
-                                                                        terms_minimize=terms_minimize, plif_cutoff=plif_cutoff,
-                                                                        max_rmsd=max_rmsd)
-        # check if dynamic_dict changed if so update db
-        mols_terms = {}
-        update_all_fitnesses = False
-
-        if dynamic_sigmoid_param_dict != dynamic_sigmoid_param_dict_tmp:
-            logging.info(
-                f'Update dynamic fitness function: from {dynamic_sigmoid_param_dict} to {dynamic_sigmoid_param_dict_tmp}. '
-                f'iteration {iteration}')
-
-            if update_db:
-                all_smiles = list(chain.from_iterable(cur.execute(
-                    f"SELECT smi FROM mols WHERE (mol_fitness > 1e-08 OR mol_fitness IS NULL) AND mol_block IS NOT NULL")))
-                mols_terms = {i[0]: {k: j for k, j in zip(terms, i[1:])} for i in
-                              database.get_terms_for_smi(conn=conn,
-                                                         smi_list=all_smiles, terms=['id'] + terms)}
-
-            dynamic_sigmoid_param_dict = dynamic_sigmoid_param_dict_tmp
-            update_all_fitnesses = True
-        else:
-            smi_list = list(chain.from_iterable(cur.execute(
-                f"SELECT smi FROM mols WHERE id IN ({','.join('?' * len(molids))}) AND mol_block IS NOT NULL", molids)))
-            mols_terms = {i[0]: {k: j for k, j in zip(terms, i[1:])} for i in
-                          database.get_terms_for_smi(conn=conn,
-                                                     smi_list=smi_list, terms=['id'] + terms)}
+        smi_list = list(chain.from_iterable(cur.execute(
+                        f"SELECT smi FROM mols WHERE id IN ({','.join('?' * len(molids))}) AND mol_block IS NOT NULL AND mol_fitness IS NULL", molids)))
+        mols_terms = {i[0]: {k: j for k, j in zip(terms, i[1:])} for i in
+                      database.get_terms(conn=conn, smi_list=smi_list, terms=['id'] + terms)}
 
         gene_fitness_list = []
 
-        conn.close()
-        # with Pool(min(len(mols_terms.items()), ncpu*3)) as p:
-        for mol_id, gene_fitness in pool.imap_unordered(partial(_return_fitness_gene_function_with_molids,
-                                                      fitness_function=fitness_chromosome_function,
-                                                      dynamic_sigmoid_param_dict=dynamic_sigmoid_param_dict,
-                                                      cutoff={'plif_sim': plif_cutoff, 'rmsd': max_rmsd}),
-                                              mols_terms.items()):
-            gene_fitness_list.append((gene_fitness, mol_id))
+    for mol_id, gene_fitness in pool.imap_unordered(partial(_return_fitness_gene_function_with_molids,
+                                                          fitness_function=fitness_chromosome_function,
+                                                          sigmoid_param_dict=sigmoid_param_dict,
+                                                          terms_to_minimize=terms_to_minimize,
+                                                          terms_to_maximize=terms_to_maximize,
+                                                          cutoff_dict=cutoff_dict),
+                                                  mols_terms.items()):
+        gene_fitness_list.append((gene_fitness, mol_id))
 
-        conn = sqlite3.connect(db_fname)
+    with sqlite3.connect(db_fname) as conn:
         database.update_mol_fitness_db(conn=conn, fitness_list=gene_fitness_list)
 
-    finally:
-        conn.close()
 
-    return update_all_fitnesses, dynamic_sigmoid_param_dict
+# def update_dynamic_gene_fitness(db_fname, ncpu, sigmoid_param_dict, terms, plif_cutoff,
+#                                 fitness_chromosome_function, max_rmsd, terms_to_minimize, terms_to_maximize,
+#                                 iteration, update_db, pool, molids=None):
+#     """
+#
+#     :param db_fname:
+#     :param ncpu:
+#     :param sigmoid_param_dict:
+#     :param terms:
+#     :param plif_cutoff:
+#     :param fitness_chromosome_function:
+#     :param max_rmsd:
+#     :param terms_to_minimize:
+#     :param terms_to_maximize:
+#     :param molids:
+#     :return:
+#     """
+#     conn = sqlite3.connect(db_fname)
+#     try:
+#         cur = conn.cursor()
+#         # update fitness only for new docked mols
+#         if not molids:
+#             iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
+#             molids = database.get_docked_mol_ids(conn, iteration)
+#
+#         # update max-min values of terms after mutation and docking
+#         dynamic_sigmoid_param_dict_tmp = get_dynamic_sigmoid_param_dict(conn=conn, terms=terms, terms_to_maximize=terms_to_maximize,
+#                                                                         terms_to_minimize=terms_to_minimize, plif_cutoff=plif_cutoff,
+#                                                                         max_rmsd=max_rmsd)
+#         # check if dynamic_dict changed if so update db
+#         mols_terms = {}
+#         update_all_fitnesses = False
+#
+#         if sigmoid_param_dict != dynamic_sigmoid_param_dict_tmp:
+#             logging.info(
+#                 f'Update dynamic fitness function: from {sigmoid_param_dict} to {dynamic_sigmoid_param_dict_tmp}. '
+#                 f'iteration {iteration}')
+#
+#             if update_db:
+#                 all_smiles = list(chain.from_iterable(cur.execute(
+#                     f"SELECT smi FROM mols WHERE (mol_fitness > 1e-08 OR mol_fitness IS NULL) AND mol_block IS NOT NULL")))
+#                 mols_terms = {i[0]: {k: j for k, j in zip(terms, i[1:])} for i in
+#                               database.get_terms_for_smi(conn=conn,
+#                                                          smi_list=all_smiles, terms=['id'] + terms)}
+#
+#             sigmoid_param_dict = dynamic_sigmoid_param_dict_tmp
+#             update_all_fitnesses = True
+#         else:
+#             smi_list = list(chain.from_iterable(cur.execute(
+#                 f"SELECT smi FROM mols WHERE id IN ({','.join('?' * len(molids))}) AND mol_block IS NOT NULL", molids)))
+#             mols_terms = {i[0]: {k: j for k, j in zip(terms, i[1:])} for i in
+#                           database.get_terms_for_smi(conn=conn,
+#                                                      smi_list=smi_list, terms=['id'] + terms)}
+#
+#         gene_fitness_list = []
+#
+#         conn.close()
+#         # with Pool(min(len(mols_terms.items()), ncpu*3)) as p:
+#         for mol_id, gene_fitness in pool.imap_unordered(partial(_return_fitness_gene_function_with_molids,
+#                                                       fitness_function=fitness_chromosome_function,
+#                                                       sigmoid_param_dict=sigmoid_param_dict,
+#                                                       cutoff={'plif_sim': plif_cutoff, 'rmsd': max_rmsd}),
+#                                               mols_terms.items()):
+#             gene_fitness_list.append((gene_fitness, mol_id))
+#
+#         conn = sqlite3.connect(db_fname)
+#         database.update_mol_fitness_db(conn=conn, fitness_list=gene_fitness_list)
+#
+#     finally:
+#         conn.close()
+#
+#     return update_all_fitnesses, sigmoid_param_dict

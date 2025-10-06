@@ -504,7 +504,7 @@ def restore_populations_fromdb(conn, return_duplicates=True):
 
     for n_population, smi_ids in res:
         smi_ids = smi_ids.split(',')
-        mols = get_mols_from_smi_db(conn=conn, id_list=smi_ids, id_term='smi')
+        mols = get_mols_from_db(conn=conn, id_list=smi_ids, id_term='smi')
         # to proceed with duplicates
         mols_smi_dict = {mol.GetProp('__smi'): mol for mol in mols}
         chromosomes = [mols_smi_dict[smi] for smi in smi_ids if smi in
@@ -520,7 +520,7 @@ def restore_populations_fromdb(conn, return_duplicates=True):
     n_mol = len(list(cur.execute("SELECT id FROM mols WHERE parent_id IS NOT NULL")))
 
     initial_mol_smis = list(chain.from_iterable(list(cur.execute("SELECT smi FROM mols WHERE parent_id IS NULL"))))
-    initial_mols_list = get_mols_from_smi_db(conn=conn, id_list=initial_mol_smis, id_term='smi')
+    initial_mols_list = get_mols_from_db(conn=conn, id_list=initial_mol_smis, id_term='smi')
 
     cur.close()
     return current_replicas_populations, smi_uniq_pool_per_population, initial_mols_list, n_mol
@@ -589,7 +589,7 @@ def log_population_info_to_db(conn, current_replicas_populations, n_iteration):
     cur.close()
 
 
-def get_mols_from_smi_db(id_list, id_term='smi', add_sql=None, conn=None, db_fname=None, from_block='smi'):
+def get_mols_from_db(id_list, id_term='smi', add_sql=None, conn=None, db_fname=None, from_block='smi'):
     """
     Return list of Mol with properties of corresponding smiles
     :param conn

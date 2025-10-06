@@ -324,23 +324,32 @@ class GeneticAlgorithm(object):
                 self.pool = get_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
 
         # if self.gen_mode =='parallel':
-        if self.terms:
-            logging.debug('start update dynamic fitness')
-            update_all_fitnesses, self.dynamic_sigmoid_param_dict = dynamic_fitness.update_gene_fitness(
-                db_fname=self.out_dbname,
-                dynamic_sigmoid_param_dict=self.dynamic_sigmoid_param_dict,
-                terms=self.terms, plif_cutoff=self.plif_cutoff,
-                fitness_chromosome_function=self.fitness_chromosome_function,
-                max_rmsd=self.max_rmsd,
-                terms_minimize=self.terms_minimize,
-                terms_maximize=self.terms_maximize,
-                molids=molids, ncpu=self.ncpu,
-                iteration=self.n_iteration, update_db=True, #if self.gen_mode =='parallel' else False,
-                pool = self.pool
-            )
-            if update_all_fitnesses:
-                self.calculate_chromosome_fitness(update=True)
-            logging.debug('end update dynamic fitness')
+        if len(self.terms) > 0:
+            logging.debug('Calc update mol fitness')
+            dynamic_fitness.calc_and_save_mol_fitness(db_fname=self.out_dbname,
+                                                      sigmoid_param_dict=self.sigmoid_param_dict,
+                                                      terms=self.terms, cutoff_dict=self.cutoff_dict,
+                                                      fitness_chromosome_function=self.fitness_chromosome_function,
+                                                      terms_to_minimize=self.terms_to_minimize,
+                                                      terms_to_maximize=self.terms_to_maximize,
+                                                      pool=self.pool, molids=molids)
+
+        #     logging.debug('start update dynamic fitness')
+        #     update_all_fitnesses, self.sigmoid_param_dict = dynamic_fitness.update_gene_fitness(
+        #         db_fname=self.out_dbname,
+        #         sigmoid_param_dict=self.sigmoid_param_dict,
+        #         terms=self.terms, plif_cutoff=self.plif_cutoff,
+        #         fitness_chromosome_function=self.fitness_chromosome_function,
+        #         max_rmsd=self.max_rmsd,
+        #         terms_to_minimize=self.terms_to_minimize,
+        #         terms_to_maximize=self.terms_to_maximize,
+        #         molids=molids, ncpu=self.ncpu,
+        #         iteration=self.n_iteration, update_db=True, #if self.gen_mode =='parallel' else False,
+        #         pool = self.pool
+        #     )
+        #     if update_all_fitnesses:
+        #         self.calculate_chromosome_fitness(update=True)
+        #     logging.debug('end update dynamic fitness')
 
         # self.pool = get_pool(ncpu=min(self.population_size, self.ncpu*10))
 
@@ -1185,13 +1194,11 @@ def fitness_gene(terms, dynamic_sigmoid_param_dict, cutoff=None):
 
     values_scaled = []
     for term_key, value in terms.items():
-        if cutoff and term_key in cutoff:
-            if dynamic_sigmoid_param_dict[term_key]['curve_rate'] > 0 and value < cutoff[term_key]:
+        if cutoff_dict and term_key in cutoff_dict.keys():
+            if term_key in terms_to_minimize and round(value, 1) > cutoff_dict[term_key]:
                 return 1e-08
-                # return -100
-            if dynamic_sigmoid_param_dict[term_key]['curve_rate'] < 0 and value > cutoff[term_key]:
+            if term_key in terms_to_maximize and round(value, 1) < cutoff_dict[term_key]:
                 return 1e-08
-                # return -100
 
         # if term_key == 'docking_score':
             # value_scaled = max(piecewise_asym_sigmoid(s=value,
@@ -1204,18 +1211,16 @@ def fitness_gene(terms, dynamic_sigmoid_param_dict, cutoff=None):
             #                 score_worst=dynamic_sigmoid_param_dict['docking_score']['score_worst'],
             #                 sign=dynamic_sigmoid_param_dict['docking_score']['sign']),  0.0000001)
         # else:
-        value_scaled = max(logistic_func(value,
-                                         k=dynamic_sigmoid_param_dict[term_key]['curve_rate'],
-                                         midpoint=dynamic_sigmoid_param_dict[term_key]['midpoint']), 1e-07)
+        if term_key == 'plif_sim':
+            value_scaled = dynamic_fitness.scale_plif(x=value, threshold=cutoff_dict[term_key], k=3)
+        else:
+            value_scaled = max(logistic_func(value,
+                                             k=sigmoid_param_dict[term_key]['curve_rate'],
+                                             midpoint=sigmoid_param_dict[term_key]['midpoint']), 1e-07)
         values_scaled.append(value_scaled)
-        if term_key == 'docking_score' and len(terms) > 1:
-            values_scaled.append(value_scaled)
-    # DS **2
-    # dynamic activation based on
-    # k =-5 DS
 
-    fitness = round(pow(math.prod(values_scaled), 1 / len(values_scaled)), 3)
-    # logging.debug(f'Gene fitness:{fitness}')
+    fitness = pow(math.prod(values_scaled), 1 / len(values_scaled))
+    logging.debug(f'Mol Fitness for a mol:{round(fitness, 3)}, {values_scaled} {terms}')
 
     return fitness
 
