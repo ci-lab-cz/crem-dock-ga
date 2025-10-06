@@ -523,7 +523,9 @@ class GeneticAlgorithm(object):
                                                                                 prefix='start')
         finally:
             conn.close()
-            return make_docking
+
+        logging.debug(f'Make docking for input mols: {make_docking}')
+        return make_docking
 
     def __add_new_starting_mols(self, start_mols, init_mols, max_attempt, n_required_mols,
                                 tautomerization, initial_smi_uniq_pool, **kwargs):
@@ -987,8 +989,9 @@ class GeneticAlgorithm(object):
                 self.pool.close()
                 self.pool.join()
 
-    def run(self, **kwargs):
+    def run(self, rescore_only=False, **kwargs):
         """
+        :param rescore_only: bool
         :param kwargs:
         :return:
         """
@@ -1418,6 +1421,8 @@ def main():
     parser4 = parser.add_argument_group('Easydock parameters')
     parser4.add_argument('--no_tautomerization', action='store_true', default=False,
                          help='disable tautomerization of molecules during protonation (applicable to chemaxon only).')
+    parser4.add_argument('--no_redock', action='store_true', default=False,
+                         help='Do not run redocking for input sdf conformation. Use input conformation')
     parser4.add_argument('--protonation', default=None, required=False,
                          choices=['chemaxon', 'pkasolver', 'molgpka'],
                          help='choose a protonation program supported by EasyDock.')
@@ -1558,7 +1563,8 @@ def main():
 
     s = time.time()
 
-    g.run(radius=args.radius, min_freq=args.min_freq,
+    try:
+        g.run(rescore_only=args.no_redock, radius=args.radius, min_freq=args.min_freq,
           replace_cycles=args.replace_cycles,
           max_inc=args.max_inc, min_inc=args.min_inc,
           max_size=args.max_size)
