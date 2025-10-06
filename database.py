@@ -194,7 +194,7 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                              mol_qed,
                              mol_tpsa))
         cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa']
-    elif fname.lower().endswith('.sdf'):
+    elif fname.lower().endswith('.sdf') or fname.lower().endswith('.mol'):
         make_docking = False
         for i, mol in enumerate(Chem.SDMolSupplier(fname, removeHs=False)):
             if mol:
