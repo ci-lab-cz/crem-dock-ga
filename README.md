@@ -18,6 +18,12 @@ Install dependencies from easydock
 
 ```
 easydock dev [https://github.com/ci-lab-cz/easydock/tree/dev]
+
+git clone https://github.com/forlilab/Meeko.git
+cd Meeko
+git checkout develop
+pip install .
+
 ```
 
 ```
