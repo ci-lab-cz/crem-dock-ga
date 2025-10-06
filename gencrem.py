@@ -928,6 +928,7 @@ class GeneticAlgorithm(object):
             self.current_replicas_populations = mutation.accept_mutation(conn=conn,
                                                                          current_replicas_populations=self.current_replicas_populations,
                                                                          # ev_term=self.ev_term,
+                                                                         n_mol_fitness_terms=len(self.terms),
                                                                          population_size=self.population_size,
                                                                          T_overall=self.T,
                                                                          initial_mols_list=self.initial_mols_list,
