@@ -53,6 +53,7 @@ def _worker_init():
 
     # preload gnina/vina models etc. to amortise disk IO
 
+
 class GeneticAlgorithm(object):
     def __init__(self, source_fname, out_dbname, crem_dbname, fitness_population_function,
                  fitness_chromosome_function,
@@ -62,7 +63,7 @@ class GeneticAlgorithm(object):
                  mutation_rate=0.7, elitism=True, maximise_fitness=True, population_size=10,
                  protonation=None, plif_list=None, protein_h=None, plif_cutoff=1, prefix=None, dock_program='vina',
                  ncpu=1, return_duplicates=True, max_lifetime=10, gen_mode='parallel',
-                 norm_func = 'softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplicate',
+                 norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplicate',
                  no_contrib=False, verbose=False, seed=None):
         """Instantiate the Genetic Algorithm.
         :type dock_program: gnina or vina
@@ -86,7 +87,7 @@ class GeneticAlgorithm(object):
         self.pool = None
 
         self.T = 1.0
-        self.calc_contrib = not no_contrib #True  # True
+        self.calc_contrib = not no_contrib  # True  # True
         self.ev_term = 'mol_fitness'  # 'mol_fitness' 'docking_score'
         # self.accept_func = np.exp2
         self.max_lifetime = max_lifetime
@@ -100,7 +101,6 @@ class GeneticAlgorithm(object):
         self.duplication_mol_rate_iter_count = 0
         self.current_duplication_mol_iter_rate = None
         self.best_dock_score = None
-
 
         self.tautomerization = tautomerization
 
@@ -171,7 +171,7 @@ class GeneticAlgorithm(object):
 
         self.maximise_fitness = maximise_fitness
 
-        self.terms_to_minimize = ['mw', 'logp', 'rtb' , 'rmsd']
+        self.terms_to_minimize = ['mw', 'logp', 'rtb', 'rmsd']
         self.terms_to_maximize = ['plif_sim']
 
         dock_config = database.parse_config(config_fname=config)
@@ -235,7 +235,7 @@ class GeneticAlgorithm(object):
                 eadb.add_protonation(db_fname=self.out_dbname, program=self.protonation, tautomerize=False,
                                      add_sql=add_sql)
                 logging.debug(f'iteration {self.n_iteration}, end protonation '
-                              f'in {round(time.time()-s ,3)} s')
+                              f'in {round(time.time() - s, 3)} s')
             # logging.debug(f'iteration {iteration}, start mols selection for docking')
             # can use mols from chromosomes?
             mols = list(eadb.select_mols_to_dock(conn, add_sql=add_sql))
@@ -366,16 +366,16 @@ class GeneticAlgorithm(object):
         try:
             for population in self.current_replicas_populations:
                 for molecule in population.chromosomes:
-                    if (not molecule.HasProp('_mol_fitness') or update) and self.terms:
-                        value = database.get_terms_for_smi(conn=conn,
-                                                           smi_list=[molecule.GetProp('__smi')],
-                                                           terms=['mol_fitness'])[0][0]
+                    if (not molecule.HasProp('_mol_fitness') or update) and len(self.terms) > 0:
+                        value = database.get_terms(conn=conn,
+                                                   smi_list=[molecule.GetProp('__smi')],
+                                                   terms=['mol_fitness'])[0][0]
                         if value:
                             molecule.SetDoubleProp('_mol_fitness', float(value))
                     if not molecule.HasProp('_docking_score'):
-                        value = database.get_terms_for_smi(conn=conn,
-                                                           smi_list=[molecule.GetProp('__smi')],
-                                                           terms=['docking_score'])[0][0]
+                        value = database.get_terms(conn=conn,
+                                                   smi_list=[molecule.GetProp('__smi')],
+                                                   terms=['docking_score'])[0][0]
                         if value:
                             molecule.SetDoubleProp('_docking_score', float(value))
                         # molecule.SetDoubleProp('_mol_fitness, self.fitness_chromosome_function(molecule, self._conn))
@@ -394,8 +394,8 @@ class GeneticAlgorithm(object):
         conn = self.get_conn()
         try:
             database.log_population_info_to_db(conn=conn,
-                                           current_replicas_populations=self.current_replicas_populations,
-                                           n_iteration=self.n_iteration)
+                                               current_replicas_populations=self.current_replicas_populations,
+                                               n_iteration=self.n_iteration)
         finally:
             conn.close()
 
@@ -409,10 +409,10 @@ class GeneticAlgorithm(object):
 
         smi_list = [mol.GetProp('__smi') for population in self.current_replicas_populations for mol in
                     population.chromosomes if (not mol.HasProp('_protected_contrib_canon_ids')
-                                               or not mol.HasProp('_mol_atom_contrib')) ] #and mol.GetDoubleProp('_mol_fitness') > 0]
+                                               or not mol.HasProp('_mol_atom_contrib'))]  # and mol.GetDoubleProp('_mol_fitness') > 0]
         conn = self.get_conn()
         try:
-            atom_contributions_terms = database.get_terms_for_smi(
+            atom_contributions_terms = database.get_terms(
                 conn=conn, smi_list=smi_list,
                 terms=['smi', 'mol_atom_contribution_map', 'protected_contrib_canon_ids'])
             atom_contrib_dict = {i[0]: i[1] for i in atom_contributions_terms}
@@ -421,7 +421,7 @@ class GeneticAlgorithm(object):
             for population in self.current_replicas_populations:
                 for mol in population.chromosomes:
                     if not mol.HasProp('_protected_contrib_canon_ids') or not mol.HasProp('_mol_atom_contrib'):
-                            #and mol.GetDoubleProp('_mol_fitness') > 0):
+                        # and mol.GetDoubleProp('_mol_fitness') > 0):
                         if not atom_contrib_dict[mol.GetProp('__smi')]:
                             continue
                         mol.SetProp('_mol_atom_contrib', atom_contrib_dict[mol.GetProp('__smi')])
@@ -507,7 +507,7 @@ class GeneticAlgorithm(object):
             conn.close()
             return make_docking
 
-    def __add_new_starting_mols(self, start_data, init_mols, max_attempt, n_required_mols,
+    def __add_new_starting_mols(self, start_mols, init_mols, max_attempt, n_required_mols,
                                 tautomerization, initial_smi_uniq_pool, **kwargs):
         # Avoid duplicates, but if enough solutions are not found then duplicates
         # TODO allow fill by duplicates
@@ -706,7 +706,7 @@ class GeneticAlgorithm(object):
         :returns: candidate solution representation as a list
         """
         population_data = self.initial_data[
-                          id_population * self.population_size:id_population * self.population_size + self.population_size]
+            id_population * self.population_size:id_population * self.population_size + self.population_size]
         return population_data
 
     def _create_initial_population(self, smi_uniq_pool_per_population):
@@ -764,7 +764,7 @@ class GeneticAlgorithm(object):
             batch_size = 2500
 
         logging.debug(f'start mutate new replicas_populations. Iteration {self.n_iteration}')
-        new_replicas_population, new_smi_uniq_pool_per_population, n_mol, current_duplicate_mol_iter_rate = mutation.mutate_replicas_populations(
+        new_replicas_population, new_smi_uniq_pool_per_population, n_mol, current_duplication_mol_iter_rate = mutation.mutate_replicas_populations(
             db_fname=self.out_dbname,
             replicas_populations=self.current_replicas_populations,
             smi_uniq_pool_per_population=self.smi_uniq_pool_per_population,
@@ -783,14 +783,14 @@ class GeneticAlgorithm(object):
 
         if self.stop_if_converged:
             self.current_duplication_mol_iter_rate = current_duplication_mol_iter_rate
-            if self.convergence_method =='duplication':
+            if self.convergence_method == 'duplication':
                 if current_duplication_mol_iter_rate >= self.convergence_rate:
                     self.duplication_mol_rate_iter_count += 1
                 else:
                     self.duplication_mol_rate_iter_count = 0
                 logging.warning(f'duplication_mol_rate_iter_count: {self.duplication_mol_rate_iter_count}')
 
-            elif self.convergence_method =='improvement':
+            elif self.convergence_method == 'improvement':
                 new_best_score = self.get_best_dock_score()
                 if self.best_dock_score is not None:
                     if self.dock_scoring == 'gnina':
@@ -958,11 +958,11 @@ class GeneticAlgorithm(object):
 
             if self.calc_contrib:
                 get_atom_contribution.calculate_and_add_to_db_atom_contribution(db_fname=self.out_dbname,
-                                                                   population_replicas=self.current_replicas_populations,
-                                                                   ncpu=self.ncpu, config=self.config,
-                                                                   plif_protein_fname=self.plif_protein_fname,
-                                                                   pool=self.pool,
-                                                                   dock_scoring=self.dock_scoring)
+                                                                                population_replicas=self.current_replicas_populations,
+                                                                                ncpu=self.ncpu, config=self.config,
+                                                                                plif_protein_fname=self.plif_protein_fname,
+                                                                                pool=self.pool,
+                                                                                dock_scoring=self.dock_scoring)
                 self.assign_atom_contribution()
         finally:
             if self.pool._state not in (mp_pool.CLOSE, mp_pool.TERMINATE):
@@ -1012,8 +1012,9 @@ class GeneticAlgorithm(object):
                 logging.info(f'Start iteration: {self.n_iteration}')
                 self.create_next_generation(**kwargs)
                 logging.info(f'Iteration {self.n_iteration} has been completed in {round(time.time() - s, 1)} s')
-                if self.stop_if_converged and ((self.convergence_method =='duplication' and self.duplication_mol_rate_iter_count >= 5)
-                                               or (self.convergence_method =='improvement' and self.duplication_mol_rate_iter_count >= 10)):
+                if self.stop_if_converged and (
+                        (self.convergence_method == 'duplication' and self.duplication_mol_rate_iter_count >= 5)
+                        or (self.convergence_method == 'improvement' and self.duplication_mol_rate_iter_count >= 10)):
                     logging.warning('Run has converged. The stop_if_converged argument is used and '
                                     f'the convergence rate condition has exceed {self.duplication_mol_rate_iter_count} iterations. '
                                     f'Method: {self.convergence_method}. '
@@ -1067,7 +1068,7 @@ class GeneticAlgorithm(object):
             if res and res[0]:
                 best_dock_score = float(res[0])
         return best_dock_score
-    
+
     def get_topN_best_dock_smi(self, N, filt_mol_fitness=False):
         order = 'DESC' if self.dock_scoring == 'gnina' else 'ASC'
         filter = 'mol_fitness > 1e-08 AND docking_score IS NOT NULL' if filt_mol_fitness else 'docking_score IS NOT NULL'
@@ -1107,7 +1108,7 @@ class Population(object):
         self.idx_to_crossover = []  # list of the tuples (to_crossover_mol_index)
         self.best_mol = None
         self.best_mol_idx = None
-        self.best_mol_set =set()
+        self.best_mol_set = set()
         self.best_dock_score = None
 
     def __repr__(self):
@@ -1141,12 +1142,14 @@ def logistic_func(x, k, midpoint):
 #     return params[0]
 
 
-def fitness_gene(terms, dynamic_sigmoid_param_dict, cutoff=None):
+def fitness_gene(terms, sigmoid_param_dict, terms_to_minimize, terms_to_maximize, cutoff_dict):
     """
     fitness value for each gene
-    :param cutoff:
-    :param dynamic_sigmoid_param_dict:
+    :param cutoff_dict:
+    :param sigmoid_param_dict:
     :param terms:
+    :param terms_to_minimize:
+    :param terms_to_maximize:
     :return:
     """
 
@@ -1171,28 +1174,33 @@ def fitness_gene(terms, dynamic_sigmoid_param_dict, cutoff=None):
     # print(terms, gene.GetProp('_Name'))
     #
     #
-    # docking_score_scaled = logistic_func(terms[0], k=dynamic_sigmoid_param_dict['curve_rate'][terms[0]],
-    #                             midpoint=dynamic_sigmoid_param_dict['midpoint'][terms[0]], not_return_zero=True)
+    # docking_score_scaled = logistic_func(terms[0], k=sigmoid_param_dict['curve_rate'][terms[0]],
+    #                             midpoint=sigmoid_param_dict['midpoint'][terms[0]], not_return_zero=True)
     # # 400 -500
-    # mw_scaled = logistic_func(terms[1], k=dynamic_sigmoid_param_dict['curve_rate'][terms[1]],
-    #                             midpoint=dynamic_sigmoid_param_dict['midpoint'][terms[1]],
+    # mw_scaled = logistic_func(terms[1], k=sigmoid_param_dict['curve_rate'][terms[1]],
+    #                             midpoint=sigmoid_param_dict['midpoint'][terms[1]],
     #                             not_return_zero=True)
     # # 3-4
-    # logP_scaled = logistic_func(terms[2], k=dynamic_sigmoid_param_dict['curve_rate'][terms[2]],
-    #                             midpoint=dynamic_sigmoid_param_dict['midpoint'][terms[2]],
+    # logP_scaled = logistic_func(terms[2], k=sigmoid_param_dict['curve_rate'][terms[2]],
+    #                             midpoint=sigmoid_param_dict['midpoint'][terms[2]],
     #                             not_return_zero=True)
     # # 7-10
-    # RTB_scaled = logistic_func(terms[3], k=dynamic_sigmoid_param_dict['curve_rate'][terms[3]],
-    #                             midpoint=dynamic_sigmoid_param_dict['midpoint'][terms[3]],
+    # RTB_scaled = logistic_func(terms[3], k=sigmoid_param_dict['curve_rate'][terms[3]],
+    #                             midpoint=sigmoid_param_dict['midpoint'][terms[3]],
     #                            not_return_zero=True)
     # # 120-140
-    # tpsa_scaled = logistic_func(terms[4], k=dynamic_sigmoid_param_dict['curve_rate'][terms[4]],
-    #                             midpoint=dynamic_sigmoid_param_dict['midpoint'][terms[4]],
+    # tpsa_scaled = logistic_func(terms[4], k=sigmoid_param_dict['curve_rate'][terms[4]],
+    #                             midpoint=sigmoid_param_dict['midpoint'][terms[4]],
     #                             not_return_zero=True)
     # # 0.3-0.2
     # fcsp3_bm_scaled = logistic_func(terms[5], k=100, midpoint=0.25)
 
     values_scaled = []
+    # logging.debug(f'{terms}, {sigmoid_param_dict} '
+    #               f'{terms_to_minimize}< '
+    #               f'{terms_to_maximize}> '
+    #               f'{cutoff_dict}')
+
     for term_key, value in terms.items():
         if cutoff_dict and term_key in cutoff_dict.keys():
             if term_key in terms_to_minimize and round(value, 1) > cutoff_dict[term_key]:
@@ -1201,15 +1209,15 @@ def fitness_gene(terms, dynamic_sigmoid_param_dict, cutoff=None):
                 return 1e-08
 
         # if term_key == 'docking_score':
-            # value_scaled = max(piecewise_asym_sigmoid(s=value,
-            #                 mu1=dynamic_sigmoid_param_dict['docking_score']['mu1'],
-            #                 mu2=dynamic_sigmoid_param_dict['docking_score']['mu2'],
-            #                 tau1=dynamic_sigmoid_param_dict['docking_score']['tau1'],
-            #                 tau2=dynamic_sigmoid_param_dict['docking_score']['tau2'],
-            #                 score_best=dynamic_sigmoid_param_dict['docking_score']['score_best'],
-            #                 score_node=dynamic_sigmoid_param_dict['docking_score']['score_node'],
-            #                 score_worst=dynamic_sigmoid_param_dict['docking_score']['score_worst'],
-            #                 sign=dynamic_sigmoid_param_dict['docking_score']['sign']),  0.0000001)
+        # value_scaled = max(piecewise_asym_sigmoid(s=value,
+        #                 mu1=sigmoid_param_dict['docking_score']['mu1'],
+        #                 mu2=sigmoid_param_dict['docking_score']['mu2'],
+        #                 tau1=sigmoid_param_dict['docking_score']['tau1'],
+        #                 tau2=sigmoid_param_dict['docking_score']['tau2'],
+        #                 score_best=sigmoid_param_dict['docking_score']['score_best'],
+        #                 score_node=sigmoid_param_dict['docking_score']['score_node'],
+        #                 score_worst=sigmoid_param_dict['docking_score']['score_worst'],
+        #                 sign=sigmoid_param_dict['docking_score']['sign']),  0.0000001)
         # else:
         if term_key == 'plif_sim':
             value_scaled = dynamic_fitness.scale_plif(x=value, threshold=cutoff_dict[term_key], k=3)

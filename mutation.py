@@ -86,7 +86,7 @@ def mutate_replicas_populations(db_fname,
                               f'{best_smi} '
                               f'{mols_with_fitness[best_mol_idx, 0].GetProp("_Name")} '
                               f'{mols_with_fitness[best_mol_idx, 0].GetDoubleProp("_docking_score")} '
-                              f'{mols_with_fitness[best_mol_idx, 0].GetDoubleProp("_mol_fitness")} '
+                              f'{mols_with_fitness[best_mol_idx, 0].GetDoubleProp("_mol_fitness") if mols_with_fitness[best_mol_idx, 0].HasProp("_mol_fitness") else ""} '
                               f'{mols_with_fitness[best_mol_idx, 1]}')
             else:
                 population.best_mol = None

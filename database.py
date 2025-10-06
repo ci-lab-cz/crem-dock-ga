@@ -658,7 +658,7 @@ def get_mols_from_db(id_list, id_term='smi', add_sql=None, conn=None, db_fname=N
     return mols
 
 
-def get_terms_for_smi(conn, smi_list, terms, add_arg=None):
+def get_terms(conn, smi_list, terms, add_arg=None, id_block='smi'):
     """
     get fitness terms from db
     :param conn:
@@ -669,7 +669,7 @@ def get_terms_for_smi(conn, smi_list, terms, add_arg=None):
     """
     cur = conn.cursor()
     terms_list = list(cur.execute(
-        f"SELECT {', '.join(terms)} FROM mols WHERE smi IN ({','.join('?' * len(smi_list))}) {add_arg if add_arg is not None else ''}",
+        f"SELECT {', '.join(terms)} FROM mols WHERE {id_block} IN ({','.join('?' * len(smi_list))}) {add_arg if add_arg is not None else ''}",
         smi_list))
     cur.close()
     return terms_list
@@ -685,11 +685,12 @@ def check_insert_data_for_duplicates_in_db(conn, data, n_mol, n_iteration, prefi
     """
     new_smi_list = [i[2] for i in data if i]
     # data_in_db = self.get_terms_for_smi(new_smi_list, terms=['id', 'smi'])
-    data_in_db = get_terms_for_smi(conn=conn, smi_list=new_smi_list, terms=['smi'])
+    data_in_db = get_terms(conn=conn, smi_list=new_smi_list, terms=['smi'])
     smi_list_in_db = [i[0] for i in data_in_db]
     uniq_data_list, uniq_smi_list = [], []
     for data_mol in data:
-        if data_mol[2] in smi_list_in_db:
+        # in db or mol was generated multiple times within the same run
+        if data_mol[2] in smi_list_in_db or data_mol[2] in uniq_smi_list:
             continue
         data_mol = list(data_mol)
         n_mol += 1
