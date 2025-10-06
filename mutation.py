@@ -277,7 +277,7 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
                   sample_func=None,
                   ncores=1,
                   smi_uniq_set_per_1_population=None,
-                  max_size_by_user=None,
+                  # max_size_by_user=None,
                   max_attempt=7,
                   timeout=70,
                   **kwargs):
@@ -317,7 +317,7 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
         for res in mol_gen:
             if time.time() - start_time > timeout:
                 n_mutation_returned = n_mutation_returned
-                max_size_by_user = None
+                # max_size_by_user = None
                 timeout_flag = True
                 break
 
@@ -339,34 +339,34 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
                 return return_res_list
 
         if timeout_flag or (n_mutation_returned < batch_size*return_n_mol): # all possible mutations were already returned
-            if not max_size_by_user or kwargs['max_size'] >= max_size_by_user: # cannot increase max_size anymore
-                if timeout_flag or kwargs['replace_cycles'] is True:
-                # return duplicates
-                    n_attempt = 2
-                    for dupl_smi, _ in mol_gen:
-                        # if dupl_res[0]:
-                        #     mutated_smi, [] = dupl_res
-                        return_res_list.append((dupl_smi, []))
+            # if kwargs['max_size'] >= max_size_by_user: # cannot increase max_size anymore
+            if timeout_flag or kwargs['replace_cycles'] is True:
+            # return duplicates
+                n_attempt = 2
+                for dupl_smi, _ in mol_gen:
+                    # if dupl_res[0]:
+                    #     mutated_smi, [] = dupl_res
+                    return_res_list.append((dupl_smi, []))
 
-                        if len(return_res_list) >= return_n_mol:
-                            logging.debug(f'mutate mol: return duplicated mol for {mol_to_mutate_withHs.GetProp("__smi")} from {n}/{n_attempt} attempt '
-                                          f'and all returned mols: {n_mutation_returned} '
-                                          f"in {round(time.time() - start_time, 3)} s "
-                                          f"ETA: {mol_to_mutate_withHs.GetProp('__ETA_mut')} "
-                                          f"timeout_flag: {timeout_flag} "
-                              )
-                            return return_res_list
-                else:
-                    n_attempt = 1
-                    kwargs['replace_cycles'] = True
+                    if len(return_res_list) >= return_n_mol:
+                        logging.debug(f'mutate mol: return duplicated mol for {mol_to_mutate_withHs.GetProp("__smi")} from {n}/{n_attempt} attempt '
+                                      f'and all returned mols: {n_mutation_returned} '
+                                      f"in {round(time.time() - start_time, 3)} s "
+                                      f"ETA: {mol_to_mutate_withHs.GetProp('__ETA_mut')} "
+                                      f"timeout_flag: {timeout_flag} "
+                          )
+                        return return_res_list
+            else:
+                n_attempt = 1
+                kwargs['replace_cycles'] = True
 
         else:
             batch_size = max(batch_size*2, 1000)
             logging.debug(f'increase batch size: {batch_size} for mol: {mol_to_mutate_withHs.GetProp("__smi")}'
                           f'and all returned mols: {n_mutation_returned}')
 
-        if max_size_by_user and kwargs['max_size'] < max_size_by_user:
-            kwargs['max_size'] = min(kwargs['max_size'] + 2, max_size_by_user)
+        # if max_size_by_user and kwargs['max_size'] < max_size_by_user:
+        #     kwargs['max_size'] = min(kwargs['max_size'] + 2, max_size_by_user)
 
     logging.debug(
         f'mutate mol: return mol for {mol_to_mutate_withHs.GetProp("__smi")} from {n}/{n_attempt} attempt '
@@ -534,9 +534,9 @@ def check_and_reset_mol_if_lifetime(mol, initial_mols_list, max_lifetime, random
 
 
 def accept_mutation(conn, current_replicas_populations, T_overall,
-                    population_size, scoring='vina',
+                    population_size, n_mol_fitness_terms, scoring='vina',
                     max_lifetime=20, mode='parallel', random_object=None,
-                    initial_mols_list=None, elitism=True, n_mol_fitness_terms=0,
+                    initial_mols_list=None, elitism=True,
                     return_duplicates=True, pool=None, norm_func='softmax',
                     verbose=True):
     """
@@ -546,7 +546,7 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
     :param current_replicas_populations:
     :param T_overall:
     :param population_size:
-    :param ev_term:
+    :param n_mol_fitness_terms:
     :param scoring:
     :param max_lifetime:
     :param mode: survival or parallel
@@ -582,7 +582,7 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
 
                     children_smi_list.append(child_smi)
 
-            children_mols = database.get_mols_from_smi_db(conn=conn, id_list=children_smi_list, id_term='smi')
+            children_mols = database.get_mols_from_db(conn=conn, id_list=children_smi_list, id_term='smi')
 
             # median_tanimoto = molecules.calc_median_diversity(parents_mols)
 
@@ -639,10 +639,16 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                     f'from {max(mols_with_fitness[:, 1])} to {min(mols_with_fitness[:, 1])}'
                 )
                 new_chromosomes_mols.append(best_mol_candidate)
+
                 mols_with_fitness = mols_with_fitness[1:]
                 population_size -= 1
                 best_score = best_mol_score
 
+                if n_mol_fitness_terms > 0 :
+                    logging.debug(f'Compare mol fitness: {[(i[1], i[0].GetDoubleProp("_mol_fitness")) for i in mols_with_fitness if i[0].HasProp("_mol_fitness") and i[0].GetDoubleProp("_mol_fitness") > 1e-08]} '
+                              f'VS\n {[(i[1],i[0].GetDoubleProp("_mol_fitness"))  for i in mols_with_fitness if  i[0].HasProp("_mol_fitness") and i[0].GetDoubleProp("_mol_fitness") == 1e-08][:3]}')
+
+            # TODO always applies since we remove the first mol
             if round(sum(mols_with_fitness[:, 1]), 3) != 1:
                 probs = np.array(mols_with_fitness[:, 1] / sum(mols_with_fitness[:, 1])).astype(float)
             else:
@@ -662,7 +668,11 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                 new_chromosomes_mols.append(mol)
 
             logging.debug(f'survival: selected mols: {[m.GetProp("_Name") for m in new_chromosomes_mols]} with scores: '
-                          f'{sorted([round(m.GetDoubleProp("_docking_score"), 3) for m in new_chromosomes_mols])}')
+                          f'docking: {[round(m.GetDoubleProp("_docking_score"), 3) for m in new_chromosomes_mols]} '
+                          f'mol_fitness: {([round(m.GetDoubleProp("_mol_fitness"), 3) for m in new_chromosomes_mols if m.HasProp("_mol_fitness")])} '
+                          f'probs: [{best_score}], {+probs[selected_idxs]} '
+                          f'probs2: [{best_score}], {mols_with_fitness[selected_idxs, 1]} '
+                          f'Sorted docking: {sorted([round(m.GetDoubleProp("_docking_score"), 3) for m in new_chromosomes_mols])}')
 
             current_replicas_populations[n].chromosomes = new_chromosomes_mols
             logging.debug(f'survival mode: new population lenght: {len(new_chromosomes_mols)}')
@@ -681,7 +691,7 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
             # children_smi_list = set(population.chromosomes[population.mutation[:, 1]])
             # children_mols = database.get_mol_from_db(conn=conn, id_list=list(set(parents_smi_list+children_smi_list)), id_term='smi')
             parents_and_children_smilist = list(set(parents_smi_list+children_smi_list))
-            parents_and_children_list = database.get_mols_from_smi_db(conn=conn, id_list=parents_and_children_smilist, id_term='smi')
+            parents_and_children_list = database.get_mols_from_db(conn=conn, id_list=parents_and_children_smilist, id_term='smi')
             mols_with_fitness = dynamic_fitness.calculate_full_fitness(
                 parents_and_children_list=parents_and_children_list,
                 n_mol_fitness_terms=n_mol_fitness_terms,
@@ -880,8 +890,8 @@ def __run_prolif_guided_mutations(replicas_populations, protein_prolif_pdb, pool
         smi_uniq_set_per_1_population = smi_uniq_pool_per_population[population.n]
         if population.best_mol and population.best_mol_idx is not None:
             best_mol = Chem.Mol(population.best_mol)
-            mol3d = database.get_mols_from_smi_db(id_list=[best_mol.GetProp('__smi')],
-                                                  id_term='smi', add_sql=None, conn=None, db_fname=db_fname, from_block='mol')[0]
+            mol3d = database.get_mols_from_db(id_list=[best_mol.GetProp('__smi')],
+                                              id_term='smi', add_sql=None, conn=None, db_fname=db_fname, from_block='mol')[0]
             if best_mol.HasProp('protected_user_canon_ids'):
                 protected_user_ids = set(
                     user_protected_atoms.get_atom_idxs_for_canon(
@@ -909,12 +919,19 @@ def __run_prolif_guided_mutations(replicas_populations, protein_prolif_pdb, pool
             except Exception as e:
                 logging.warning(f'Prolif guided mutation: {e}')
 
+            # for rmsd calculation
+            original_parent_id = best_mol.GetProp('__parent') if best_mol.HasProp(
+                '_parent') else None
+            if original_parent_id is None:
+                original_parent_id = best_mol.GetProp('_Name')
+
             for data in data_to_insert_mol_list:
                 mutation_smi = data[2]
                 if mutation_smi:
                     population.mutation.append((population.best_mol_idx, mutation_smi))
                     if mutation_smi not in smi_uniq_set_per_1_population and not return_duplicates:
                         smi_uniq_pool_per_population[population.n].update(mutation_smi)
+                data.append(original_parent_id)
 
             logging.debug(f'Return {len(data_to_insert_mol_list)} prolif-guided mutations for {best_mol.GetProp("_Name")} mol')
 
