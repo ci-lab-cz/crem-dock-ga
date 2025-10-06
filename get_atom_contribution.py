@@ -1,3 +1,4 @@
+import itertools
 import logging
 import os
 import tempfile
@@ -8,7 +9,7 @@ from rdkit.Chem import AllChem
 
 from vina import Vina
 from easydock import preparation_for_docking
-from easydock import gnina_dock, vina_dock
+from easydock import gnina_dock, vina_dock, qvina_dock, vinagpu_dock
 
 import user_protected_atoms
 from scripts.plif import get_hbdonor_ligand_atom_idx
@@ -26,13 +27,19 @@ def rescore_gnina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_comp
     :param config:
     :param mol:
     :param ligand_pdbqt_string:
+    :param ncpu_per_complex:
     :return:  Score of the current pose
     """
 
+
     mol_id = None
     if mol:
-        ligand_pdbqt_string = preparation_for_docking.ligand_preparation(mol, boron_replacement=False)
+        ligand_pdbqt_string = preparation_for_docking.ligand_preparation(mol, boron_replacement=False)[0]
         mol_id = mol.GetProp('_Name')
+        mol_block =  Chem.MolToMolBlock(mol)
+    else:
+        mol_block = None
+
 
     config = gnina_dock.__parse_config(config)
 
@@ -55,10 +62,6 @@ def rescore_gnina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_comp
         # dock_time = round(timeit.default_timer() - start_time, 1)
 
         score, pdbqt_out = gnina_dock.__get_pdbqt_and_score(output_fname)
-        # output = {'docking_score': score}
-        # 'pdb_block': pdbqt_out,
-        # 'mol_block': '',
-        # 'dock_time': dock_time}
 
     finally:
         os.close(output_fd)
@@ -67,9 +70,112 @@ def rescore_gnina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_comp
         os.unlink(output_fname)
 
     return mol_id, {'docking_score': score,
+                    'mol_block': mol_block,
                     'pdb_block': pdbqt_out}
-    # 'mol_block': mol_block}
 
+def rescore_qvina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_complex=1):
+    """
+
+    :param config:
+    :param mol:
+    :param ligand_pdbqt_string:
+    :param ncpu_per_complex:
+    :return:  Score of the current pose
+    """
+
+
+    mol_id = None
+    if mol:
+        ligand_pdbqt_string = preparation_for_docking.ligand_preparation(mol, boron_replacement=False)[0]
+        mol_id = mol.GetProp('_Name')
+        mol_block =  Chem.MolToMolBlock(mol)
+    else:
+        mol_block = None
+
+
+    config = qvina_dock.__parse_config(config)
+
+    output_fd, output_fname = tempfile.mkstemp(suffix='_masking_output.pdbqt', text=True)
+    ligand_fd, ligand_fname = tempfile.mkstemp(suffix='_ligand.pdbqt', text=True)
+
+    try:
+        with open(ligand_fname, 'w') as f:
+            f.write(ligand_pdbqt_string)
+
+        cmd = f'{config["script_file"]} --receptor {config["protein"]} --ligand {ligand_fname} --out {output_fname} ' \
+              f'--config {config["protein_setup"]} --exhaustiveness {config["exhaustiveness"]} ' \
+              f'--seed {config["seed"]} ' \
+              f'--cpu {ncpu_per_complex} ' \
+              f'--num_modes 1'
+
+        # start_time = timeit.default_timer()
+        subprocess.run(cmd, shell=True, check=True, capture_output=True,
+                       text=True)  # this will trigger CalledProcessError and skip next lines
+        # dock_time = round(timeit.default_timer() - start_time, 1)
+
+        score, pdbqt_out = qvina_dock.__get_pdbqt_and_score(output_fname)
+
+    finally:
+        os.close(output_fd)
+        os.close(ligand_fd)
+        os.unlink(ligand_fname)
+        os.unlink(output_fname)
+
+    return mol_id, {'docking_score': score,
+                    'mol_block': mol_block,
+                    'pdb_block': pdbqt_out}
+
+def rescore_vinagpu(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_complex=1):
+    """
+
+    :param config:
+    :param mol:
+    :param ligand_pdbqt_string:
+    :param ncpu_per_complex:
+    :return:  Score of the current pose
+    """
+
+
+    mol_id = None
+    if mol:
+        ligand_pdbqt_string = preparation_for_docking.ligand_preparation(mol, boron_replacement=False)[0]
+        mol_id = mol.GetProp('_Name')
+        mol_block =  Chem.MolToMolBlock(mol)
+    else:
+        mol_block = None
+
+
+    config = vinagpu_dock.__parse_config(config)
+
+    output_fd, output_fname = tempfile.mkstemp(suffix='_masking_output.pdbqt', text=True)
+    ligand_fd, ligand_fname = tempfile.mkstemp(suffix='_ligand.pdbqt', text=True)
+
+    try:
+        with open(ligand_fname, 'w') as f:
+            f.write(ligand_pdbqt_string)
+
+        cmd = f'{config["script_file"]} --receptor {config["protein"]} --ligand {ligand_fname} --out {output_fname} ' \
+              f'--config {config["protein_setup"]} --exhaustiveness {config["exhaustiveness"]} ' \
+              f'--seed {config["seed"]} ' \
+              f'--cpu {ncpu_per_complex} ' \
+              f'--num_modes 1'
+
+        # start_time = timeit.default_timer()
+        subprocess.run(cmd, shell=True, check=True, capture_output=True,
+                       text=True)  # this will trigger CalledProcessError and skip next lines
+        # dock_time = round(timeit.default_timer() - start_time, 1)
+
+        score, pdbqt_out = vinagpu_dock.__get_pdbqt_and_score(output_fname)
+
+    finally:
+        os.close(output_fd)
+        os.close(ligand_fd)
+        os.unlink(ligand_fname)
+        os.unlink(output_fname)
+
+    return mol_id, {'docking_score': score,
+                    'mol_block': mol_block,
+                    'pdb_block': pdbqt_out}
 
 def rescore_vina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_complex=1):
     """
@@ -82,8 +188,12 @@ def rescore_vina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_compl
     """
     mol_id = None
     if mol:
-        ligand_pdbqt_string = preparation_for_docking.ligand_preparation(mol, boron_replacement=False)
+        ligand_pdbqt_string = preparation_for_docking.ligand_preparation(mol, boron_replacement=False)[0]
         mol_id = mol.GetProp('_Name')
+        mol_block =  Chem.MolToMolBlock(mol)
+    else:
+        mol_block = None
+
 
     config = vina_dock.__parse_config(config)
 
@@ -92,9 +202,8 @@ def rescore_vina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_compl
     v.set_ligand_from_string(ligand_pdbqt_string)
     v.compute_vina_maps(center=config["center"], box_size=config['box_size'])
     return mol_id, {'docking_score': v.score()[0],
+                    'mol_block' : mol_block,
                     'pdb_block': ligand_pdbqt_string}
-    # 'mol_block': mol_block}
-
 
 def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncpu, config,
                                               plif_protein_fname, pool, dock_scoring):
@@ -116,8 +225,6 @@ def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncp
     try:
         cur = conn.cursor()
 
-        # TODO should we use atom contribution if mol_fitness is 0?
-        # AND mol_fitness > 0
         smiles = list(chain.from_iterable(cur.execute(
             f"SELECT smi FROM mols WHERE pdb_block IS NOT NULL AND pdbqt_contribution IS NULL AND smi IN ({','.join('?' * len(population_replicas_smiles))})",
             population_replicas_smiles)))
@@ -126,9 +233,9 @@ def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncp
         if len(smiles) == 0:
             return
 
-        pdbqt_terms_mols_list = database.get_terms_for_smi(conn=conn,
-                                                           smi_list=smiles,
-                                                           terms=['id', 'pdb_block', 'mol_block', 'docking_score', 'smi'])
+        pdbqt_terms_mols_list = database.get_terms(conn=conn,
+                                                   smi_list=smiles,
+                                                   terms=['id', 'pdb_block', 'mol_block', 'docking_score', 'smi'])
         cur.close()
     finally:
         conn.close()
@@ -170,7 +277,7 @@ def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncp
     mol_atom_contribution_res_list = []
 
     # with Pool(min(len(masking_res_list), ncpu * 3)) as p:
-    for res in pool.starmap(partial(get_molidx_atom_contribution,
+    for res in itertools.starmap(partial(get_molidx_atom_contribution,
                                  plif_protein_fname=plif_protein_fname, scoring=dock_scoring),
                          masking_res_list):
         if res:
@@ -231,6 +338,12 @@ def masking_docking(masked_pdbqt_with_molid_tuple,
     if scoring == 'vina':
         _, output = rescore_vina(ligand_pdbqt_string=tmp_pdbqt_with_masked_atom,
                                  config=config, ncpu_per_complex=ncpu_per_complex)
+    if scoring == 'qvina':
+        _, output = rescore_qvina(ligand_pdbqt_string=tmp_pdbqt_with_masked_atom,
+                                 config=config, ncpu_per_complex=ncpu_per_complex)
+    if scoring == 'vina-gpu':
+        _, output = rescore_vinagpu(ligand_pdbqt_string=tmp_pdbqt_with_masked_atom,
+                                 config=config, ncpu_per_complex=ncpu_per_complex)
 
     if output:
         score = output['docking_score']
@@ -251,9 +364,9 @@ def masking(mol_id, pdbqt_block, docking_score_initial):
     return res
 
 
-def get_molidx_atom_contribution(mol_id, pdbqt_block, mol_block, smi, atom_contributions_dict, plif_protein_fname, scoring):
+def get_molidx_atom_contribution(mol_id, pdbqt_block, mol_block, smi,
+                                 atom_contributions_dict, plif_protein_fname, scoring):
     pdbqt_bfactor = get_pdbqt_bfactor(pdbqt_block, atom_contributions_dict)
-
     mol_from_molblock = Chem.AddHs(Chem.MolFromMolBlock(mol_block, removeHs=False), addCoords=True)
 
     mol_atom_contributions_idx_list = get_mol_contrib_list(ref_mol=mol_from_molblock,
@@ -354,7 +467,8 @@ def get_pdbqt_bfactor(ligand_pdbqt_block, ligand_atom_weights):
 
 
 # TODO ref_mol or mol block instead of smiles
-def get_mol_contrib_list(ref_mol, pdbqt_block, pdbqt_atom_contributions_dict, plif_protein_fname, mol_id):
+def get_mol_contrib_list(ref_mol, pdbqt_block, pdbqt_atom_contributions_dict,
+                         plif_protein_fname, mol_id):
     """
 
     :param ref_mol:
@@ -440,8 +554,12 @@ def get_protected_contrib_mol_atom_ids(mol, atom_contrib_list, scoring, smi=None
         return []
 
     scoring_tresholds_heavy_atom = {'vina': 0.65,
+                                    'qvina': 0.65,
+                                    'vina-gpu': 0.65,
                                     'smina': 0.65,
                                     'gnina': 0.3}
+
+    logging.debug(f'atom contrib: {scoring_tresholds_heavy_atom[scoring]}')
 
     for (atom_id, canon_idx, atom_name, value, is_hbdonor) in atom_contrib_list:
         atom_id, canon_idx, value = int(atom_id), int(canon_idx), float(value)
