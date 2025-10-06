@@ -496,6 +496,13 @@ def mutate_molecule(mol_to_mutate_withHs, n_iteration,
                 duplicate_smi_list.append(prepared_smi)
                 continue
 
+            original_parent_id = mol_to_mutate_withHs.GetProp('__parent') if mol_to_mutate_withHs.HasProp('__parent') else None
+            if original_parent_id is None:
+                original_parent_id = mol_to_mutate_withHs.GetProp('_Name')
+
+            data_to_insert_mol = list(data_to_insert_mol)
+            data_to_insert_mol.append(original_parent_id)
+
             yield prepared_smi, list(data_to_insert_mol)
 
     # end of not duplicated mol list
