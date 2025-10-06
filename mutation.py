@@ -216,7 +216,7 @@ def mutate_replicas_populations(db_fname,
                  f'duplicated_mol_rate: {duplicated_mol_rate} ')
 
     cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'protected_user_canon_ids',
-            'protected_fragment']
+            'protected_fragment', 'parent_original_id']
     eadb.insert_db(db_fname=db_fname, data=prepared_data_to_db_list_new, cols=cols)
     logging.debug(f'fill new_replicas_population iteration finished:{n_iteration}')
 

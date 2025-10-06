@@ -9,6 +9,8 @@ from rdkit.Chem import AllChem
 from rdkit.Chem.EnumerateStereoisomers import StereoEnumerationOptions, EnumerateStereoisomers
 from rdkit.Chem import rdFMCS
 
+from user_protected_atoms import get_atom_idxs_for_canon
+
 def get_isomers(mol, maxIsomers=1):
     opts = StereoEnumerationOptions(tryEmbedding=True, maxIsomers=maxIsomers, onlyUnassigned=True)
     # this is a workaround for rdkit issue - if a double bond has STEREOANY it will cause errors at
@@ -100,6 +102,67 @@ def neutralize_atoms(mol):
 
 def get_mol_ids(mols):
     return [mol.GetProp('_Name') for mol in mols]
+
+
+def retain_atoms(mol, keep_idx_list):
+    """
+    Return a new Mol that contains only atoms in keep_idx_list.
+    - Preserves conformers and coordinates.
+    - Deletes atoms in descending order to avoid reindexing surprises.
+    - Returns (frag_mol, old_to_new, new_to_old) index maps.
+    """
+    keep_set = set(keep_idx_list)
+
+    # Deep copy so we don't mutate the original
+    mcopy = Chem.Mol(mol)
+
+    # Tag each atom with its original index so we can recover mapping later
+    # for i, a in enumerate(mcopy.GetAtoms()):
+    #     a.SetIntProp("_origIdx", i)
+
+    rwm = Chem.RWMol(mcopy)
+
+    # Remove all atoms NOT in keep set (descending order!)
+    to_remove = [i for i in range(mcopy.GetNumAtoms()) if i not in keep_set]
+    for idx in sorted(to_remove, reverse=True):
+        rwm.RemoveAtom(idx)
+
+    frag = rwm.GetMol()
+    frag.UpdatePropertyCache()
+    return frag
+
+
+def get_rmsd_for_protected_part(child_mol, parent_mol):
+    child_mol = Chem.AddHs(neutralize_atoms(Chem.RemoveHs(child_mol)), addCoords=True)
+    parent_mol = Chem.AddHs(neutralize_atoms(Chem.RemoveHs(parent_mol)), addCoords=True)
+
+    child_canon_ids = list(map(int, child_mol.GetProp('protected_user_canon_ids').split(',')))
+    parent_canon_ids = list(map(int, parent_mol.GetProp('protected_user_canon_ids').split(',')))
+
+    child_protected_user_ids = set(get_atom_idxs_for_canon(
+                mol=child_mol, canon_idxs=child_canon_ids))
+
+    parent_protected_user_ids = set(get_atom_idxs_for_canon(
+            mol=parent_mol, canon_idxs=parent_canon_ids))
+
+    if not child_protected_user_ids or not parent_protected_user_ids or \
+        (len(child_protected_user_ids) != len(child_canon_ids) or len(parent_protected_user_ids) != len(parent_canon_ids)):
+        return float('inf')
+
+    child_frag = retain_atoms(child_mol, keep_idx_list=child_protected_user_ids)
+    parent_frag = retain_atoms(parent_mol, keep_idx_list=parent_protected_user_ids)
+    match_ids = child_frag.GetSubstructMatches(parent_frag, uniquify=False, useChirality=True)
+    logging.debug(f'match_ids: {match_ids}')
+
+    best_rms = float('inf')
+    for ids in match_ids:
+        diff = np.array(child_frag.GetConformer().GetPositions()[ids, ]) - np.array(
+            parent_frag.GetConformer().GetPositions())
+        rms = np.sqrt((diff ** 2).sum() / len(diff))
+        if rms < best_rms:
+            best_rms = rms
+
+    return round(best_rms, 3)
 
 
 def get_rmsd(child_mol, parent_mol):

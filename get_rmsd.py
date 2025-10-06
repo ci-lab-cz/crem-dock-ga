@@ -48,6 +48,20 @@ def get_rmsd(mol, ref):
     return round(rms, 2)
 
 
+def get_rmsd_protected(mol, ref):
+    mol = Chem.RemoveHs(mol)
+    ref = Chem.RemoveHs(ref)
+    mol_xyz = mol.GetConformer().GetPositions()
+    ref_xyz = ref.GetConformer().GetPositions()
+    rms = float('inf')
+    for ids in mol.GetSubstructMatches(ref):
+        res = np.sqrt(np.mean(np.sum((mol_xyz[ids, ] - ref_xyz) ** 2, axis=1)))
+        print(ids, res)
+        if res < rms:
+            rms = res
+        # (mol_xyz[ids,:] - ref_xyz) ** 2
+    return round(rms, 2)
+
 def main():
     parser = argparse.ArgumentParser(description='Extract docking scores from the list of pdbqt files and calculate '
                                                  'their rmsd relative to the parent molecule.')

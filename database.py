@@ -4,6 +4,7 @@ import time
 from functools import partial
 from multiprocessing import Pool
 from itertools import chain
+import yaml
 
 import pandas as pd
 from easydock import database as eadb
@@ -15,7 +16,7 @@ from rdkit.Chem.Descriptors import MolWt
 from rdkit.Chem.rdMolDescriptors import CalcTPSA
 
 from auxiliary import calc_rtb
-from molecules import get_isomers, get_rmsd
+from molecules import get_isomers, get_rmsd, get_rmsd_for_protected_part
 from scripts import plif
 from user_protected_atoms import get_canon_for_atom_idx, get_protected_canon_ids
 # import multiprocessing, logging; multiprocessing.log_to_stderr(logging.DEBUG)
@@ -37,6 +38,7 @@ def create_db(fname, args, args_to_save):
     # cur.execute("PRAGMA journal_mode=WAL")
     cur.execute("ALTER TABLE mols ADD iteration INTEGER")
     cur.execute("ALTER TABLE mols ADD parent_id TEXT")
+    cur.execute("ALTER TABLE mols ADD parent_original_id TEXT")
     cur.execute("ALTER TABLE mols ADD mw REAL")
     cur.execute("ALTER TABLE mols ADD rtb INTEGER")
     cur.execute("ALTER TABLE mols ADD logp REAL")
@@ -237,7 +239,11 @@ def calculate_rmsd(mol, parent_mol):
         return None
 
     mol_id = mol.GetProp('_Name')
-    rms = get_rmsd(mol, parent_mol)
+    if mol.HasProp('protected_user_canon_ids') and parent_mol.HasProp('protected_user_canon_ids'):
+        logging.debug('Get rmsd for protected frag only')
+        rms = get_rmsd_for_protected_part(mol, parent_mol)
+    else:
+        rms = get_rmsd(mol, parent_mol)
     return rms, mol_id
 
 
@@ -266,7 +272,7 @@ def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1
         return
     # parent_ids and parent_mols can be empty if all compounds do not have parents
     parent_ids = dict(eadb.select_from_db(cur,
-                                          "SELECT id, parent_id FROM mols WHERE id IN (?) AND parent_id IS NOT NULL",
+                                          "SELECT id, parent_original_id FROM mols WHERE id IN (?) AND parent_original_id IS NOT NULL",
                                           mol_ids))
     uniq_parent_ids = list(set(parent_ids.values()))
     parent_mols = get_mols(conn, uniq_parent_ids)
@@ -598,8 +604,9 @@ def get_mols_from_smi_db(id_list, id_term='smi', add_sql=None, conn=None, db_fna
     else:
         _conn = sqlite3.connect(db_fname)#, uri=True, isolation_level='DEFERRED')
         cur = _conn.cursor()
-    sql = (f'SELECT id, smi, protected_user_canon_ids, mw, mol_fitness, docking_score,'
-           f' mol_atom_contribution_map, protected_contrib_canon_ids, mol_block FROM mols WHERE {id_term} IN ({",".join("?" * len(id_list))})')
+    sql = (f'SELECT id, smi, protected_user_canon_ids, mw, mol_fitness, docking_score, '
+           f'mol_atom_contribution_map, protected_contrib_canon_ids, mol_block, '
+           f'parent_original_id FROM mols WHERE {id_term} IN ({",".join("?" * len(id_list))})')
     if isinstance(add_sql, str) and add_sql:
         sql += add_sql
     mols = []
@@ -632,6 +639,8 @@ def get_mols_from_smi_db(id_list, id_term='smi', add_sql=None, conn=None, db_fna
             m.SetProp('_mol_atom_contrib', items[6])
         if items[7] is not None:
             m.SetProp('_protected_contrib_canon_ids', items[7])
+        if items[9] is not None:
+            m.SetProp('__parent', items[9])
 
         # if items[8] is not None:
         #     m.SetProp('_mol_block', items[8])
