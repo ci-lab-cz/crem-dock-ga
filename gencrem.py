@@ -1655,8 +1655,13 @@ def main():
           max_inc=args.max_inc, min_inc=args.min_inc,
           max_size=args.max_size)
 
-    logging.debug(f'Finish {g.n_iteration} in {round(time.time()-s, 3)} s. \n'
+        logging.debug(f'Finish {g.n_iteration} in {round(time.time() - s, 3)} s. \n'
                   f'Final best docking score ({g.dock_scoring}): {g.get_best_dock_score()}')
+    finally:
+        logging.debug(f'Finish {g.n_iteration} in {round(time.time() - s, 3)} s')
+
+    # except Exception as e:
+    #     logging.debug(f'Got critical Exception: {e}.\n Finish {g.n_iteration} in {round(time.time() - s, 3)} s')
 
     # except Exception as e:
     #     logging.exception(e, stack_info=True)
