@@ -1190,7 +1190,7 @@ class GeneticAlgorithm(object):
         op = 'MAX' if self.dock_scoring == 'gnina' else 'MIN'
         with sqlite3.connect(self.out_dbname) as conn:
             cur = conn.cursor()
-            res = cur.execute(f"SELECT {op}(docking_score) FROM mols WHERE mol_fitness > 1e-08;").fetchall()[0]
+            res = cur.execute(f"SELECT {op}(docking_score) FROM mols WHERE (mol_fitness is NULL) or (mol_fitness > 1e-08);").fetchall()[0]
             if res and res[0]:
                 best_dock_score = float(res[0])
         return best_dock_score
