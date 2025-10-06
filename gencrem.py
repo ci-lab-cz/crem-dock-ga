@@ -513,14 +513,14 @@ class GeneticAlgorithm(object):
                     make_docking = database.insert_random_starting_structures_to_db(conn=conn,
                                                                                     fname=tmp.name,
                                                                                     out_dbname=self.out_dbname,
-                                                                                    prefix=self.prefix)
+                                                                                    prefix='start')
                 finally:
                     os.remove(tmp.name)
             else:
                 make_docking = database.insert_random_starting_structures_to_db(conn=conn,
                                                                                 fname=self.fname,
                                                                                 out_dbname=self.out_dbname,
-                                                                                prefix=self.prefix)
+                                                                                prefix='start')
         finally:
             conn.close()
             return make_docking
