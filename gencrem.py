@@ -180,10 +180,15 @@ class GeneticAlgorithm(object):
         if dock_program == 'gnina' and 'cnn_scoring' in dock_config and dock_config['cnn_scoring'].lower() != 'none':
             self.terms_to_maximize.append('docking_score')
             self.dock_scoring = 'gnina'
+            self.dock_program = dock_program
         else:
             self.terms_to_minimize.append('docking_score')
             if dock_program == 'vina':
                 self.dock_scoring = 'vina'
+            elif dock_program == 'qvina':
+                self.dock_scoring = 'qvina'
+            elif dock_program == 'vina-gpu':
+                self.dock_scoring = 'vina-gpu'
             else:
                 self.dock_scoring = 'smina'
 
@@ -221,6 +226,15 @@ class GeneticAlgorithm(object):
             self.pool.join()
             self.pool = None
 
+
+
+    def make_docking(self, smi_list=None, rescore_only=False):
+        """
+        Protonate, make docking and update db
+        """
+
+        self.close_pool()
+
         conn = self.get_conn()
         try:
             if smi_list:
@@ -249,14 +263,14 @@ class GeneticAlgorithm(object):
             ncpu_per_complex = max(min(max(self.ncpu // len(mols), 1), self.ncpu), 5)
             # ncpu_per_complex = min(max(self.ncpu // len(mols), 1), self.ncpu)
             dock_in_parallel = max(self.ncpu // ncpu_per_complex, 1)
-            dock_in_parallel= dock_in_parallel +1 if dock_in_parallel>1 else dock_in_parallel
+            dock_in_parallel = dock_in_parallel + 1 if dock_in_parallel > 1 else dock_in_parallel
 
             logging.debug(f'calc dock param: ncpu_per_complex:{ncpu_per_complex} '
                           f'dock_in_parallel: {dock_in_parallel} ')
 
             if not rescore_only:
                 config = database.parse_config(self.config)
-                config['ncpu'] = ncpu_per_complex+4
+                config['ncpu'] = ncpu_per_complex + 4
 
                 try:
                     with tempfile.NamedTemporaryFile(suffix='tmp.yml',
@@ -265,8 +279,6 @@ class GeneticAlgorithm(object):
                         yaml.dump(config, tmp_config_file)  # , default_flow_style = False)
 
                         logging.debug(f'config: {config} {tmp_config_file.name}')
-
-
 
                         n = 0
                         for mol_id, res in docking(mols,
@@ -281,7 +293,7 @@ class GeneticAlgorithm(object):
                 finally:
                     os.remove(tmp_config_file.name)
                     logging.debug(f'iteration {self.n_iteration}, end docking for {n} mols '
-                              f'in {round(time.time()-s ,3)} s')
+                                  f'in {round(time.time() - s, 3)} s')
 
             else:
                 if self.dock_program == 'gnina':
@@ -299,8 +311,8 @@ class GeneticAlgorithm(object):
 
                     logging.debug(f'iteration {self.n_iteration}, end rescoring docking for {n} mols')
 
-            molids = None if not smi_list else [i[0] for i in database.get_terms_for_smi(conn=conn,
-                                                                                         smi_list=smi_list, terms=['id'])]
+            molids = None if not smi_list else [i[0] for i in database.get_terms(conn=conn,
+                                                                                 smi_list=smi_list, terms=['id'])]
 
             self.pool = get_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
             logging.debug(f'iteration {self.n_iteration}, Start  DB update, rmsd and plif calculation')
@@ -1387,7 +1399,8 @@ def main():
     parser4.add_argument('--protein_h', metavar='protein.pdb', required=False, type=filepath_type,
                          help='PDB file with the same protein as for docking, but it should have all hydrogens explicit.'
                               'Required for PLIF detection.')
-    parser4.add_argument('--program', metavar='STRING', default='vina', required=False, choices=['vina', 'gnina'],
+    parser4.add_argument('--program', metavar='STRING', default='vina',
+                         required=False, choices=['vina', 'qvina', 'vina-gpu', 'gnina'],
                          help='name of a docking program. Choices: vina (default), gnina.')
     # parser4.add_argument('--maximize_docking',  action='store_true', default=False,
     #                      help='Maximize docking (exp. if Gnina CNN docking is used). Default: False')
@@ -1455,6 +1468,12 @@ def main():
         from easydock.vina_dock import mol_dock, pred_dock_time
     elif args.program == 'gnina':
         from easydock.gnina_dock import mol_dock
+        from easydock.vina_dock import pred_dock_time
+    elif args.program == 'vina-gpu':
+        from easydock.vinagpu_dock import mol_dock
+        from easydock.vina_dock import pred_dock_time
+    elif args.program == 'qvina':
+        from easydock.qvina_dock import mol_dock
         from easydock.vina_dock import pred_dock_time
     else:
         raise ValueError(f'Incorrect docking program argument was supplied: {args.program}')
