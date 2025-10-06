@@ -35,15 +35,8 @@ warnings.filterwarnings("ignore", category=UserWarning)
 
 import multiprocessing.pool as mp_pool
 
-ctx = get_context("fork")
 
-def get_pool(ncpu: int):
-    ctx = get_context("fork")
-    return ctx.Pool(
-        processes=ncpu,
-        maxtasksperchild=500,           # avoid memory leaks
-        initializer=_worker_init
-    )
+
 
 def _worker_init():
     """Executed once in every worker process."""
@@ -217,10 +210,21 @@ class GeneticAlgorithm(object):
     def get_conn(self, kwargs={}):
         return sqlite3.connect(self.out_dbname, **kwargs)
 
-    def make_docking(self, smi_list=None, rescore_only=False):
-        """
-        Protonate, make docking and update db
-        """
+    def open_pool(self, ncpu: int):
+        def create_pool(ncpu):
+            ctx = get_context("fork")
+            return ctx.Pool(
+                processes=ncpu,
+                maxtasksperchild=500,  # avoid memory leaks
+                initializer=_worker_init
+            )
+
+        if self.pool is None or self.pool._state in (mp_pool.CLOSE, mp_pool.TERMINATE):
+            logging.debug('reset pool')
+            self.pool = create_pool(ncpu)
+
+
+    def close_pool(self):
         if self.pool and self.pool._state not in (mp_pool.CLOSE, mp_pool.TERMINATE):
             self.pool.close()
             self.pool.join()
@@ -302,19 +306,23 @@ class GeneticAlgorithm(object):
                     rescore_mol_dock_func = get_atom_contribution.rescore_vina
 
                 n = 0
+                ctx = get_context("fork")
                 with ctx.Pool(self.ncpu) as p:
-                    for mol_id, res in p.imap_unordered(partial(rescore_mol_dock_func, config=self.config, ligand_pdbqt_string=False),
-                                                 mols, chunksize=1):
-                            n += 1
-                            if res:
-                                eadb.update_db(db_conn=conn, mol_id=mol_id, data=res)
+                    for mol_id, res in p.imap_unordered(
+                            partial(rescore_mol_dock_func, config=self.config, ligand_pdbqt_string=False,
+                                    ncpu_per_complex=ncpu_per_complex + 4),
+                            mols, chunksize=1):
+                        n += 1
+                        if res:
+                            eadb.update_db(db_conn=conn, mol_id=mol_id, data=res)
 
                     logging.debug(f'iteration {self.n_iteration}, end rescoring docking for {n} mols')
 
             molids = None if not smi_list else [i[0] for i in database.get_terms(conn=conn,
                                                                                  smi_list=smi_list, terms=['id'])]
 
-            self.pool = get_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+            self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+
             logging.debug(f'iteration {self.n_iteration}, Start  DB update, rmsd and plif calculation')
             database.update_db(conn,
                                mol_ids=molids,
@@ -331,9 +339,7 @@ class GeneticAlgorithm(object):
 
         finally:
             conn.close()
-            if self.pool and self.pool._state in (mp_pool.CLOSE, mp_pool.TERMINATE):
-                logging.warning('reset pool')
-                self.pool = get_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+            self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
 
         # if self.gen_mode =='parallel':
         if len(self.terms) > 0:
@@ -945,7 +951,7 @@ class GeneticAlgorithm(object):
 
     def restore_population_from_db(self):
         # to check/continue interrupted docking
-        self.pool = get_pool(ncpu=self.ncpu)
+        self.open_pool(ncpu=self.ncpu)
         try:
             self.make_docking()
 
@@ -986,7 +992,26 @@ class GeneticAlgorithm(object):
         :param kwargs:
         :return:
         """
-        self.pool = get_pool(ncpu=min(self.population_size, self.ncpu*10)) #IO bounded
+        self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+
+        # self.sigmoid_param_dict = dynamic_fitness.update_dynamic_gene_fitness(db_fname=self.out_dbname,
+        #                                                                               ncpu=self.ncpu,
+        #                                                                               sigmoid_param_dict=self.sigmoid_param_dict,
+        #                                                                               terms=self.terms,
+        #                                                                               plif_cutoff=self.plif_cutoff,
+        #                                                                               fitness_chromosome_function=self.fitness_chromosome_function,
+        #                                                                               max_rmsd=self.max_rmsd,
+        #                                                                               terms_to_minimize=self.terms_to_minimize,
+        #                                                                               terms_to_maximize=self.terms_to_maximize,
+        #                                                                               iteration=self.n_iteration,
+        #                                                                               update_db=True, pool=self.pool,
+        #                                                                               molids=molids)
+        self.sigmoid_param_dict = dynamic_fitness.get_sigmoid_param_dict(db_fname=self.out_dbname,
+                                                                         terms=self.terms,
+                                                                         cutoff_dict=self.cutoff_dict,
+                                                                         terms_maximize=self.terms_to_maximize,
+                                                                         terms_minimize=self.terms_to_minimize)
+
         try:
             if self.n_iteration is None:
                 # TODO rewrite
