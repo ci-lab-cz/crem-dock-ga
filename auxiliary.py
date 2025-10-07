@@ -1,3 +1,4 @@
+import logging
 from itertools import islice
 
 from rdkit import Chem
@@ -50,6 +51,6 @@ def timed(func, message=''):
     def wrapper(*args, **kwargs):
         s = time.time()
         out = func(*args, **kwargs)
-        print(f"{func.__name__} {message} took {time.time() - s:.6f} s")
+        logging.debug(f"{func.__name__} {message} took {time.time() - s:.6f} s")
         return out
     return wrapper
