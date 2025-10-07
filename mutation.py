@@ -1298,7 +1298,6 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
             seen.add(replacement)
     logging.debug(f'remove dupl items: {len(items_cycle_true_unique)} in {round(time.time() - s, 3)}s')
 
-    for mutated_res in get_mols_from_replacements(mol1=mol_to_mutate_withHs_neutralized,
     rng.shuffle(items_cycle_true_unique)
     mol_gen1 = get_mols_from_replacements(mol1=mol_to_mutate_withHs_neutralized,
                                                   radius=kwargs['radius'],
