@@ -98,7 +98,11 @@ class GeneticAlgorithm(object):
 
         self.tautomerization = tautomerization
 
-        self.population_replicas = population_replicas
+        if population_replicas != 1:
+            raise ValueError('Multiple populations per run are no longer supported. '
+                             'Set population_replicas to 1.')
+
+        self.population_replicas = 1
         self.generations = generations
         self.mutation_rate = mutation_rate
         # self.elitism = elitism
@@ -148,7 +152,7 @@ class GeneticAlgorithm(object):
 
         self.dask_client = dask_client
 
-        self.smi_uniq_pool_per_population = {i: set() for i in range(self.population_replicas)}  # population_id: set()
+        self.smi_uniq_pool = set()
 
         # self.terms = ['docking_score', 'mw', 'logp', 'rtb']
 
@@ -811,7 +815,7 @@ class GeneticAlgorithm(object):
             id_population * self.population_size:id_population * self.population_size + self.population_size]
         return population_data
 
-    def _create_initial_population(self, smi_uniq_pool_per_population):
+    def _create_initial_population(self, smi_uniq_pool):
         """Create members of the first replicas_populations randomly.
         """
         initial_replicas_populations = []
@@ -821,9 +825,9 @@ class GeneticAlgorithm(object):
             population = Population(chromosomes, n=n)
 
             initial_replicas_populations.append(population)
-            smi_uniq_pool_per_population[n].update([mol.GetProp('__smi') for mol in chromosomes])
+            smi_uniq_pool.update([mol.GetProp('__smi') for mol in chromosomes])
 
-        return initial_replicas_populations, smi_uniq_pool_per_population
+        return initial_replicas_populations, smi_uniq_pool
 
     # def fill_new_population(self, n):
     #     """
@@ -866,10 +870,10 @@ class GeneticAlgorithm(object):
             batch_size = 2500
 
         logging.debug(f'start mutate new replicas_populations for Iteration {self.n_iteration} ')
-        new_replicas_population, new_smi_uniq_pool_per_population, n_mol, current_duplication_mol_iter_rate = mutation.mutate_replicas_populations(
+        new_replicas_population, new_smi_uniq_pool, n_mol, current_duplication_mol_iter_rate = mutation.mutate_replicas_populations(
             db_fname=self.out_dbname,
             replicas_populations=self.current_replicas_populations,
-            smi_uniq_pool_per_population=self.smi_uniq_pool_per_population,
+            smi_uniq_pool=self.smi_uniq_pool,
             n_iteration=self.n_iteration, tautomerization=self.tautomerization,
             physchem_range_dict=self.physchem_range_dict, prefix=self.prefix,
             ncpu=self.ncpu, random_object=self.random_object, mutation_rate=self.mutation_rate,
@@ -914,7 +918,7 @@ class GeneticAlgorithm(object):
             self.duplication_mol_rate_iter_count = 0
 
         self.current_replicas_populations = new_replicas_population
-        self.smi_uniq_pool_per_population = new_smi_uniq_pool_per_population
+        self.smi_uniq_pool = new_smi_uniq_pool
         self.n_mol = n_mol
 
         logging.debug(f'docking step Iteration {self.n_iteration} started')
@@ -958,12 +962,12 @@ class GeneticAlgorithm(object):
 
         self.random_object.shuffle(self.initial_data)
 
-        self.current_replicas_populations, self.smi_uniq_pool_per_population = self._create_initial_population(
-            smi_uniq_pool_per_population=self.smi_uniq_pool_per_population)
+        self.current_replicas_populations, self.smi_uniq_pool = self._create_initial_population(
+            smi_uniq_pool=self.smi_uniq_pool)
         # TODO add function score only to x-ray coordinates?
         # self.__make_docking(score_only=True)
 
-        logging.debug(f'smi_uniq_pool_per_population: {self.smi_uniq_pool_per_population}')
+        logging.debug(f'smi_uniq_pool: {self.smi_uniq_pool}')
         conn = self.get_conn()
         try:
             database.log_last_iteration_to_db(conn=conn,
@@ -1044,8 +1048,11 @@ class GeneticAlgorithm(object):
             logging.debug(f'Start restoring replicas_populations from db')
             conn = self.get_conn()
             try:
-                self.current_replicas_populations, self.smi_uniq_pool_per_population, self.initial_mols_list, self.n_mol = (
+                self.current_replicas_populations, self.smi_uniq_pool, self.initial_mols_list, self.n_mol = (
                     database.restore_populations_fromdb(conn, return_duplicates=self.return_duplicates))
+                if len(self.current_replicas_populations) != 1:
+                    raise ValueError('The stored run contains multiple populations, which is no longer supported. '
+                                     'Please restart with a single population run.')
             finally:
                 conn.close()
 
@@ -1054,7 +1061,7 @@ class GeneticAlgorithm(object):
                 f'Population size: {[len(i.chromosomes) for i in self.current_replicas_populations]}')
 
             # self.replicas_populations = replicas_populations
-            # self.smi_uniq_pool_per_population = smi_uniq_pool_per_population
+            # self.smi_uniq_pool = smi_uniq_pool
             # self.n_mol = n_mol
 
             self.calculate_chromosome_fitness()
@@ -1444,8 +1451,8 @@ def main():
                               'same as previous run) set the total number of generations you want to perform')
     parser.add_argument('--population_size', type=int, default=20, required=False,
                         help='Size of a replicas_populations')
-    parser2.add_argument('--population_replicas', type=int, default=1, required=False,
-                         help='Number of replicas populations')
+    parser2.add_argument('--population_replicas', type=int, default=1, choices=[1], required=False,
+                         help='Number of replicas populations. Multiple populations are no longer supported.')
     parser2.add_argument('--mutation_rate', type=float, default=0.7, required=False,
                          help='Rate of mutation operation')
     parser2.add_argument('--elitism', action='store_true', default=False,
@@ -1554,6 +1561,9 @@ def main():
         for arg in supplied_args:
             del args_dict[arg]
         args.__dict__.update(args_dict)
+        if args.population_replicas != 1:
+            raise ValueError('Multiple populations per run are no longer supported. '
+                             'Stored population_replicas value must be 1.')
         iteration = database.get_last_iter_from_db(args.output)
         if iteration is None:
             raise IOError("The last iteration could not be retrieved from the database. Please check it.")

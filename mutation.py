@@ -27,7 +27,7 @@ from prolif_guided_replacement import run_prolif_guided_mutation
 
 def mutate_replicas_populations(db_fname,
                                 replicas_populations,
-                                smi_uniq_pool_per_population,
+                                smi_uniq_pool,
                                 n_iteration,
                                 tautomerization,
                                 ncpu,
@@ -48,7 +48,7 @@ def mutate_replicas_populations(db_fname,
     """
 
     :param ncpu:
-    :param smi_uniq_pool_per_population:
+    :param smi_uniq_pool:
     :param random_object:
     :param crossover_db:
     :param fragment_db:
@@ -60,7 +60,7 @@ def mutate_replicas_populations(db_fname,
     :param physchem_range_dict:
     :param n_mol:
     :param kwargs:
-    :return: replicas_populations, smi_uniq_pool_per_population
+    :return: replicas_populations, smi_uniq_pool
     """
 
     s = time.time()
@@ -104,11 +104,12 @@ def mutate_replicas_populations(db_fname,
 
     # mutation property - don't override population class
 
+    crossover_failed_mutations = []
     if mutation_rate < 1:
         (new_replicas_population_crossover, prepared_data_to_db_list_crossover,
-         smi_uniq_pool_per_population_crossover, failed_mutations) = __mutate_replicas_population(
+         smi_uniq_pool_after_crossover, crossover_failed_mutations) = __mutate_replicas_population(
             replicas_populations=new_replicas_populations,
-            smi_uniq_pool_per_population=smi_uniq_pool_per_population,
+            smi_uniq_pool=smi_uniq_pool,
             n_iteration=n_iteration,
             tautomerization=tautomerization,
             ncpu=ncpu, fragment_db=crossover_db,
@@ -122,21 +123,21 @@ def mutate_replicas_populations(db_fname,
             pool=pool,
             db_fname=db_fname,
             **kwargs)
-        logging.debug(f'Failed crossover mutations: {failed_mutations}')
-        if failed_mutations:
+        logging.debug(f'Failed crossover mutations: {crossover_failed_mutations}')
+        if crossover_failed_mutations:
             # add failed_mutations from crossover indexes to regular mutation
-            for n_population, mol_idx in failed_mutations:
+            for n_population, mol_idx in crossover_failed_mutations:
                 new_replicas_population_crossover[n_population].idx_to_mutate.append((n_population, mol_idx))
 
     else:
         new_replicas_population_crossover = new_replicas_populations
-        smi_uniq_pool_per_population_crossover = smi_uniq_pool_per_population
+        smi_uniq_pool_after_crossover = smi_uniq_pool
         prepared_data_to_db_list_crossover = []
 
     (new_replicas_population, prepared_data_to_db_list_mutation,
-     smi_uniq_pool_per_population, failed_mutations) = __mutate_replicas_population(
+     smi_uniq_pool, failed_mutations) = __mutate_replicas_population(
         replicas_populations=new_replicas_population_crossover,
-        smi_uniq_pool_per_population=smi_uniq_pool_per_population_crossover,
+        smi_uniq_pool=smi_uniq_pool_after_crossover,
         n_iteration=n_iteration,
         tautomerization=tautomerization,
         ncpu=ncpu, fragment_db=fragment_db,
@@ -222,30 +223,30 @@ def mutate_replicas_populations(db_fname,
     eadb.insert_db(db_fname=db_fname, data=prepared_data_to_db_list_new, cols=cols)
     logging.debug(f'fill new_replicas_population iteration finished:{n_iteration}')
 
-    return new_replicas_population, smi_uniq_pool_per_population, n_mol, duplicated_mol_rate
+    return new_replicas_population, smi_uniq_pool, n_mol, duplicated_mol_rate
 
 # @kill_after(50.0, sentinel=None)
 def _mp_mutate_mol_with_smi_uniq_per_population(mol_tuple,
-                                               smi_uniq_pool_per_population,
+                                               smi_uniq_pool,
                                                 timeout, **kwargs):
     mol_to_mutate_withHs, n_population, n_chromosome, = mol_tuple
     return mp_mutate_mol_with_smi_uniq_per_population(mol_to_mutate_withHs, n_population,
-                                                      n_chromosome, smi_uniq_pool_per_population,
+                                                      n_chromosome, smi_uniq_pool,
                                                       timeout, **kwargs)
 
 def mp_mutate_mol_with_smi_uniq_per_population(mol_to_mutate_withHs, n_population, n_chromosome,
-                                               smi_uniq_pool_per_population, timeout,
+                                               smi_uniq_pool, timeout,
                                                **kwargs):
     """
     :param mol_to_mutate_withHs:
     :param n_population:
-    :param smi_uniq_pool_per_population: globaly set through pool args
+    :param smi_uniq_pool: globaly set through pool args
     :param kwargs:
     :return:
     """
-    # logging.debug(smi_uniq_pool_per_population)
-    if smi_uniq_pool_per_population:
-        smi_uniq_set_per_1_population = smi_uniq_pool_per_population[n_population]
+    # logging.debug(smi_uniq_pool)
+    if smi_uniq_pool:
+        smi_uniq_set_per_1_population = smi_uniq_pool
     else:
         smi_uniq_set_per_1_population = None
 
@@ -801,7 +802,7 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
 def __mp_mutate_population(mols_to_mutate_with_population_idx,
                            tautomerization, fragment_db, sample_func,
                            n_iteration, batch_size, return_duplicates,
-                           physchem_range_dict, prefix, smi_uniq_pool_per_population,
+                           physchem_range_dict, prefix, smi_uniq_pool,
                            ncpu, db_fname, pool,
                            n_attempt=1, timeout=70,
                            **kwargs):
@@ -816,14 +817,13 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
     :param return_duplicates:
     :param physchem_range_dict:
     :param prefix:
-    :param smi_uniq_pool_per_population:
+    :param smi_uniq_pool:
     :param ncpu:
     :return:
     """
     s = time.time()
     failed_mutations, duplicated_mols = [], []
     new_smi_pool = set()
-    pop_smi_pool = collections.defaultdict(set)
     result = []
     data_to_insert_mol_list =[]
 
@@ -842,7 +842,7 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                                               # sample_func=sample_func,
                                               physchem_range_dict=physchem_range_dict,
                                               prefix=prefix,
-                                              smi_uniq_pool_per_population=smi_uniq_pool_per_population,
+                                              smi_uniq_pool=smi_uniq_pool,
                                               # max_attempt=4,
                                               db_fname=db_fname,
                                               timeout=timeout,
@@ -866,14 +866,12 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                         logging.debug(f'Allow co-occurred mutation. N_attempt: {n_attempt} for parent mol: {mols_to_mutate_with_population_idx[n_population_n_chromosome_ind_list.index((n_population, n_chromosome))][0].GetProp("_Name")}')
                 else:
                     new_smi_pool.add(mutation_smi)
-                    pop_smi_pool[n_population].add(mutation_smi)
 
             result.append((n_population, n_chromosome, mutation_smi))
             if data_to_insert_mol:
                 data_to_insert_mol_list.append(tuple(data_to_insert_mol))
 
-    for n_population in pop_smi_pool.keys():
-        smi_uniq_pool_per_population[n_population].update(pop_smi_pool[n_population])
+    smi_uniq_pool.update(new_smi_pool)
 
     if not return_duplicates and duplicated_mols and n_attempt < 2:
         logging.debug(f'Co-occurred duplicates. Rerun procedure {n_attempt}')
@@ -882,7 +880,7 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                                           sample_func=sample_func, n_iteration=n_iteration,
                                           batch_size=batch_size, return_duplicates=return_duplicates,
                                           physchem_range_dict=physchem_range_dict, prefix=prefix,
-                                          smi_uniq_pool_per_population=smi_uniq_pool_per_population,
+                                          smi_uniq_pool=smi_uniq_pool,
                                           ncpu=ncpu, n_attempt=2, db_fname=db_fname, pool=pool,
                                           timeout=25,
                                           **kwargs)
@@ -903,7 +901,7 @@ def supply_parent_child_mols(d):
             n += 1
 
 def __run_prolif_guided_mutations(replicas_populations, protein_prolif_pdb, pool, db_fname,
-                                  physchem_range_dict, smi_uniq_pool_per_population, return_duplicates,
+                                  physchem_range_dict, smi_uniq_pool, return_duplicates,
                                   tautomerization, n_iteration):
     data_to_insert_mol_list = []
     max_mw = physchem_range_dict['max_mw_plus_range']
@@ -914,7 +912,7 @@ def __run_prolif_guided_mutations(replicas_populations, protein_prolif_pdb, pool
     #                 f"{replicas_populations[0].best_mol_idx}")
 
     for population in replicas_populations:
-        smi_uniq_set_per_1_population = smi_uniq_pool_per_population[population.n]
+        smi_uniq_set_per_1_population = smi_uniq_pool
         if population.best_mol and population.best_mol_idx is not None:
             best_mol = Chem.Mol(population.best_mol)
             mol3d = database.get_mols_from_db(id_list=[best_mol.GetProp('__smi')],
@@ -957,16 +955,16 @@ def __run_prolif_guided_mutations(replicas_populations, protein_prolif_pdb, pool
                 if mutation_smi:
                     population.mutation.append((population.best_mol_idx, mutation_smi))
                     if mutation_smi not in smi_uniq_set_per_1_population and not return_duplicates:
-                        smi_uniq_pool_per_population[population.n].update(mutation_smi)
+                        smi_uniq_pool.add(mutation_smi)
                 data.append(original_parent_id)
 
             logging.debug(f'Return {len(data_to_insert_mol_list)} prolif-guided mutations for {best_mol.GetProp("_Name")} mol')
 
-    return replicas_populations, data_to_insert_mol_list, smi_uniq_pool_per_population
+    return replicas_populations, data_to_insert_mol_list, smi_uniq_pool
 
 
 def __mutate_replicas_population(replicas_populations,
-                                 smi_uniq_pool_per_population,
+                                 smi_uniq_pool,
                                  n_iteration,
                                  tautomerization,
                                  ncpu, fragment_db,
@@ -982,7 +980,7 @@ def __mutate_replicas_population(replicas_populations,
     """
 
     :param replicas_populations:
-    :param smi_uniq_pool_per_population:
+    :param smi_uniq_pool:
     :param n_iteration:
     :param tautomerization:
     :param ncpu:
@@ -1031,7 +1029,7 @@ def __mutate_replicas_population(replicas_populations,
                                       sample_func=sample_func, n_iteration=n_iteration,
                                       batch_size=batch_size, return_duplicates=return_duplicates,
                                       physchem_range_dict=physchem_range_dict, prefix=prefix,
-                                      smi_uniq_pool_per_population=smi_uniq_pool_per_population,
+                                      smi_uniq_pool=smi_uniq_pool,
                                       ncpu=ncpu, db_fname=db_fname,
                                        pool=pool, timeout=30, **kwargs)
 
@@ -1059,12 +1057,12 @@ def __mutate_replicas_population(replicas_populations,
 
     if not return_duplicates:
         s = time.time()
-        for n_population, smi_list in new_smi_dict.items():
-            smi_uniq_pool_per_population[n_population].update(set(smi_list))
+        for smi_list in new_smi_dict.values():
+            smi_uniq_pool.update(set(smi_list))
         logging.debug(f'Iteration {n_iteration} '
                       f'uniq smi set update in {round(time.time()-s, 3)} s ')
 
-    return replicas_populations, prepared_data_to_db_list, smi_uniq_pool_per_population, failed_mutations
+    return replicas_populations, prepared_data_to_db_list, smi_uniq_pool, failed_mutations
 
 
 def __get_idxs_in_population_to_mutate_or_to_crossover_child(population, n, mutation_rate, random_object):
