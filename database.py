@@ -496,9 +496,12 @@ def restore_populations_fromdb(conn, return_duplicates=True):
     res = list(cur.execute("SELECT * FROM zgenetic_iteration"))
 
     current_replicas_populations = []
-    smi_uniq_pool_per_population = {}
 
-    all_generated_smi = chain.from_iterable(cur.execute("SELECT smi FROM mols"))
+    all_generated_smi = [row[0] for row in cur.execute("SELECT smi FROM mols")]
+    if not return_duplicates:
+        smi_uniq_pool = set(all_generated_smi)
+    else:
+        smi_uniq_pool = set()
 
     from gencrem import Population
 
@@ -512,18 +515,13 @@ def restore_populations_fromdb(conn, return_duplicates=True):
         population = Population(chromosomes, n=n_population)
         current_replicas_populations.append(population)
 
-        if not return_duplicates:
-            smi_uniq_pool_per_population[n_population] = set(all_generated_smi)
-        else:
-            smi_uniq_pool_per_population[n_population] = set()
-
     n_mol = len(list(cur.execute("SELECT id FROM mols WHERE parent_id IS NOT NULL")))
 
     initial_mol_smis = list(chain.from_iterable(list(cur.execute("SELECT smi FROM mols WHERE parent_id IS NULL"))))
     initial_mols_list = get_mols_from_db(conn=conn, id_list=initial_mol_smis, id_term='smi')
 
     cur.close()
-    return current_replicas_populations, smi_uniq_pool_per_population, initial_mols_list, n_mol
+    return current_replicas_populations, smi_uniq_pool, initial_mols_list, n_mol
 
 
 def insert_random_starting_structures_to_db(conn, fname, out_dbname, prefix):

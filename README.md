@@ -48,7 +48,7 @@ usage: gencrem.py [-h] [-i FILENAME] -o FILENAME [--hostfile FILENAME]
                   [--replace_cycles] [--max_size MAX_SIZE] [--max_inc MAX_INC]
                   [--min_inc MIN_INC] [--n_iteration N_ITERATION]
                   [--population_size POPULATION_SIZE]
-                  [--population_replicas POPULATION_REPLICAS]
+                  [--population_replicas 1]
                   [--mutation_rate MUTATION_RATE] [--elitism]
                   [--minimize_fitness] [--max_lifetime MAX_LIFETIME]
                   [--mode {parallel,survival}] [--no_duplicates]
@@ -134,8 +134,9 @@ Genetic parameters:
                         argument should be the same as previous run) set the
                         total number of generations you want to perform
                         (default: 5)
-  --population_replicas POPULATION_REPLICAS
-                        Number of replicas populations (default: 1)
+  --population_replicas 1
+                        Number of replicas populations. Multiple populations
+                        per run are no longer supported. (default: 1)
   --mutation_rate MUTATION_RATE
                         Rate of mutation operation (default: 0.7)
   --elitism             Conserve the best fitted molecule to the new
