@@ -118,7 +118,7 @@ def mutate_replicas_populations(db_fname,
             mode='crossover',
             mutation_rate=mutation_rate,
             return_duplicates=return_duplicates,
-            # random_class_obj=random_class_obj,
+            # random_obj=random_obj,
             batch_size=batch_size,
             pool=pool,
             db_fname=db_fname,
@@ -146,7 +146,7 @@ def mutate_replicas_populations(db_fname,
         physchem_range_dict=physchem_range_dict,
         prefix=prefix,
         return_duplicates=return_duplicates,
-        # random_class_obj=random_class_obj,
+        # random_obj=random_obj,
         db_fname=db_fname,
         pool=pool,
         batch_size=batch_size,
@@ -317,6 +317,7 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
                                prefix=prefix,
                                timeout=timeout,
                                start_time=start_time,
+                               # random_obj=random_obj,
                                **kwargs)
 
     for res in mol_gen:
@@ -428,6 +429,7 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
                      sample_func=None,
                      timeout=70,
                      start_time=None,
+                     # random_obj=None,
                      **kwargs):
     """
 
@@ -805,6 +807,7 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                            physchem_range_dict, prefix, smi_uniq_pool,
                            ncpu, db_fname, pool,
                            n_attempt=1, timeout=70,
+                           # random_obj=None,
                            **kwargs):
     """
 
@@ -1031,7 +1034,9 @@ def __mutate_replicas_population(replicas_populations,
                                       physchem_range_dict=physchem_range_dict, prefix=prefix,
                                       smi_uniq_pool=smi_uniq_pool,
                                       ncpu=ncpu, db_fname=db_fname,
-                                       pool=pool, timeout=30, **kwargs)
+                                       pool=pool, timeout=30,
+                                       # random_obj=random_obj,
+                                        **kwargs)
 
     for res in mut_res:
         if res:
@@ -1100,6 +1105,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                        tautomerization=False,
                        sample_func=None,
                        max_mw=None, max_rtb=None, max_logp=None, max_tpsa=None,
+                       # random_obj=None,
                        **kwargs):
     """
 
@@ -1117,8 +1123,8 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
     :param kwargs:
     :return:
     """
-    # rng = random.Random()
-    # rng.seed((os.getpid() << 16) ^ int(time.time() * 1000))
+    rng = random.Random()
+    rng.seed((os.getpid() << 16) ^ int(time.time() * 1000))
 
     mol_to_mutate_withHs = Chem.rdchem.Mol(mol_to_mutate_withHs)
 
@@ -1231,6 +1237,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                              return_frag_smi_only=False,
                              **kwargs)
     items = list(items)
+    rng.shuffle(items)
     mol_gen = get_mols_from_replacements(mol_to_mutate_withHs_neutralized,
                                           radius=kwargs['radius'], replacements=items,
                                           return_mol=True)
@@ -1264,6 +1271,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
     logging.debug(f'remove dupl items: {len(items_cycle_true_unique)} in {round(time.time()-s, 3)}s')
 
     for mutated_res in get_mols_from_replacements(mol1=mol_to_mutate_withHs_neutralized,
+    rng.shuffle(items_cycle_true_unique)
                                                   radius=kwargs['radius'],
                                                   replacements=items_cycle_true_unique,
                                                   return_mol=True):
