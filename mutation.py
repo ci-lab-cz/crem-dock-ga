@@ -197,12 +197,13 @@ def mutate_replicas_populations(db_fname,
             prefix=None,
             n_iteration=n_iteration)
 
-        prepared_data_to_db_list_prolif_mutation_new, _, n_mol = database.check_insert_data_for_duplicates_in_db(
-            conn=conn,
-            data=prepared_data_to_db_list_prolif_mutation,
-            n_mol=n_mol,
-            prefix='prolif',
-            n_iteration=n_iteration)
+        # prolif-guieded mutations
+        # prepared_data_to_db_list_prolif_mutation_new, _, n_mol = database.check_insert_data_for_duplicates_in_db(
+        #     conn=conn,
+        #     data=prepared_data_to_db_list_prolif_mutation,
+        #     n_mol=n_mol,
+        #     prefix='prolif',
+        #     n_iteration=n_iteration)
 
         # logging.debug(f'insert new prolif guided data to db: {len(prepared_data_to_db_list_prolif_mutation_new)}')
         # logging.debug(f'insert new mutation data to db: {len(prepared_data_to_db_list_new)-len(prepared_data_to_db_list_crossover_new)}')
@@ -210,7 +211,7 @@ def mutate_replicas_populations(db_fname,
     finally:
         conn.close()
 
-    prepared_data_to_db_list_new = prepared_data_to_db_list_mutation_new+prepared_data_to_db_list_prolif_mutation_new
+    prepared_data_to_db_list_new = prepared_data_to_db_list_mutation_new#+prepared_data_to_db_list_prolif_mutation_new
     logging.debug(f'insert new data to db: {len(prepared_data_to_db_list_new)}')
 
     n_duplicated_mol = population_size - len(prepared_data_to_db_list_new)
@@ -245,25 +246,25 @@ def mp_mutate_mol_with_smi_uniq_per_population(mol_to_mutate_withHs, n_populatio
     :return:
     """
     # logging.debug(smi_uniq_pool)
-    if smi_uniq_pool:
-        smi_uniq_set_per_1_population = smi_uniq_pool
-    else:
-        smi_uniq_set_per_1_population = None
+    if not smi_uniq_pool:
+        smi_uniq_pool = None
 
 
     kwargs.update(dict(mol_to_mutate_withHs=mol_to_mutate_withHs,
-                       smi_uniq_set_per_1_population=smi_uniq_set_per_1_population,
+                       smi_uniq_set_per_1_population=smi_uniq_pool,
                        timeout=timeout))
 
     s = time.time()
-    try:
-        res = run_with_timeout(mp_mutate_mol, kwargs=kwargs, timeout=timeout)
-    except TimeoutError:
-        logging.debug(f"Mutation generation timed out! mol: {mol_to_mutate_withHs.GetProp('__smi')} "
-                      f"in {round(time.time()-s, 3)}s ETA: {mol_to_mutate_withHs.GetProp('__ETA_mut')}")
-        res = []
+
+    res= mp_mutate_mol(**kwargs)
+    # try:
+    #     res = run_with_timeout(mp_mutate_mol, kwargs=kwargs, timeout=5)
+    # except TimeoutError:
+    #     logging.warning(f"Mutation generation timed out! mol: {mol_to_mutate_withHs.GetProp('__smi')} "
+    #                   f"in {round(time.time()-s, 3)}s ETA: {mol_to_mutate_withHs.GetProp('__ETA_mut')}")
+    #     res = []
     # res = mp_mutate_mol(mol_to_mutate_withHs=mol_to_mutate_withHs,
-    #                     smi_uniq_set_per_1_population=smi_uniq_set_per_1_population,
+    #                     smi_uniq_set=smi_uniq_set,
     #                     **kwargs)
     eta_time = round(time.time() -s, 3)
 
@@ -282,7 +283,7 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
                   sample_func=None,
                   ncores=1,
                   smi_uniq_set_per_1_population=None,
-                  timeout=70,
+                  timeout=70, #random_obj=None,
                   **kwargs):
     """
 
@@ -309,7 +310,7 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
                                batch_size=batch_size,  # max_size=max_size,
                                n_iteration=n_iteration,
                                return_duplicates=return_duplicates,
-                               smi_uniq_set_per_1_population=smi_uniq_set_per_1_population,
+                               smi_uniq_set=smi_uniq_set_per_1_population,
                                tautomerization=tautomerization,
                                ncores=ncores, fragment_db=fragment_db,
                                sample_func=sample_func,
@@ -328,7 +329,7 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
         if len(return_res_list) >= return_n_mol:
             logging.debug(f'mutate mol: return mol for {mol_to_mutate_withHs.GetProp("__smi")} '
                           f"in {round(time.time() - start_time, 3)} s "
-                          f"ETA: {round(mol_to_mutate_withHs.GetProp('__ETA_mut'), 3)}"
+                          f"ETA: {round(mol_to_mutate_withHs.GetDoubleProp('__ETA_mut'), 3)}"
                           )
             return return_res_list
 
@@ -341,7 +342,7 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
     #                          batch_size=batch_size,  # max_size=max_size,
     #                          n_iteration=n_iteration,
     #                          return_duplicates=return_duplicates,
-    #                          smi_uniq_set_per_1_population=smi_uniq_set_per_1_population,
+    #                          smi_uniq_set=smi_uniq_set,
     #                          tautomerization=tautomerization,
     #                          ncores=ncores, fragment_db=fragment_db,
     #                          sample_func=sample_func,
@@ -424,7 +425,7 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
                      batch_size=10, return_n_mol=1,  # max_size=None,
                      ncores=1,
                      return_duplicates=False,
-                     smi_uniq_set_per_1_population=None,
+                     smi_uniq_set=None,
                      tautomerization=False, fragment_db=None,
                      sample_func=None,
                      timeout=70,
@@ -451,6 +452,7 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
     # if start_time is None:
     #     start_time = time.time()
     s = time.time()
+    parent_smi = mol_to_mutate_withHs.GetProp('__smi')
 
     # if physchem_range_dict:
     max_mw = physchem_range_dict['max_mw_plus_range']
@@ -478,42 +480,50 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
                                        max_mw=max_mw, max_rtb=max_rtb,
                                        max_logp=max_logp, max_tpsa=max_tpsa,
                                        protected_user_ids=protected_user_ids,
+                                       smi_uniq_set=smi_uniq_set, #random_obj=random_obj,
                                        **kwargs)
 
     duplicate_smi_list = []
-    for k, mutated_mol in enumerate(mutation_gen):
-        # if time.time() - start_time > timeout: #timeout
-        #     break
+    t1 = time.time()
+    for k, res in enumerate(mutation_gen):
+        if res:
+            smi, mutated_mol = res
+        else:
+            break
+
+        if time.time() - start_time > timeout: #timeout
+            logging.warning(f"Mutation generation timed out! mol: {parent_smi} "
+                              f"in {round(time.time()-s, 3)}s ETA: {mol_to_mutate_withHs.GetProp('__ETA_mut')}")
+            break
 
         # if isinstance(mutated_mol, tuple) and mutated_mol[0] is None: # end of mol_generator
         #     break
 
         if mutated_mol:
-            smi = Chem.MolToSmiles(Chem.RemoveHs(mutated_mol), isomericSmiles=True)
-            if timed(check_if_mol_is_dupl)(smi=smi, smi_uniq_set=smi_uniq_set_per_1_population, return_dupl=return_duplicates):
-                duplicate_smi_list.append(smi)
-                continue
-
-            mutated_mol = timed(prepare_mutation)(mol=mutated_mol, parent_mol=mol_to_mutate_withHs,
+            # if check_if_mol_is_dupl(smi=smi, smi_uniq_set=smi_uniq_set, return_dupl=return_duplicates):
+            #     duplicate_smi_list.append(smi)
+            #     continue
+            mutated_mol = prepare_mutation(mol=mutated_mol, parent_mol=mol_to_mutate_withHs,
                                            protected_user_ids=protected_user_ids,
                                            tautomerization=tautomerization)
-            # try:
-            #     data_to_insert_mol = run_with_timeout(database.prep_data_for_insert, kwargs={'maxIsomers':1,
-            #     'max_mw':max_mw, 'max_rtb':max_rtb, 'max_logp':max_logp,
-            #     'max_tpsa':max_tpsa, 'prefix':prefix, 'parent_mol': mol_to_mutate_withHs,
-            #     'mol':mutated_mol, 'n':0, 'iteration':n_iteration}, timeout=5)
-            # except TimeoutError:
-            #     logging.debug(f"Stereoisomer generation timed out! mol: {smi}")
-            #     continue
+            try:
+                data_to_insert_mol = run_with_timeout(timed(database.prep_data_for_insert, parent_smi),
+                                                      kwargs={'maxIsomers':1,
+                'max_mw':max_mw, 'max_rtb':max_rtb, 'max_logp':max_logp,
+                'max_tpsa':max_tpsa, 'prefix':prefix, 'parent_mol': mol_to_mutate_withHs,
+                'mol':mutated_mol, 'n':0, 'iteration':n_iteration}, timeout=5)
+            except TimeoutError:
+                logging.debug(f"Stereoisomer generation timed out! mol: {parent_smi}")
+                continue
 
-            data_to_insert_mol = timed(database.prep_data_for_insert)(
-                maxIsomers=1,
-                max_mw=max_mw,
-                max_rtb=max_rtb,
-                max_logp=max_logp,
-                max_tpsa=max_tpsa,
-                prefix=prefix, parent_mol=mol_to_mutate_withHs,
-                mol=mutated_mol, n=0, iteration=n_iteration)
+            # data_to_insert_mol = timed(database.prep_data_for_insert)(
+            #     maxIsomers=1,
+            #     max_mw=max_mw,
+            #     max_rtb=max_rtb,
+            #     max_logp=max_logp,
+            #     max_tpsa=max_tpsa,
+            #     prefix=prefix, parent_mol=mol_to_mutate_withHs,
+            #     mol=mutated_mol, n=0, iteration=n_iteration)
 
             if not data_to_insert_mol:  # not check mw in __get_mutated_mol - check it here and add tautomer also
                 continue
@@ -523,10 +533,10 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
             prepared_smi = data_to_insert_mol[2]
 
             if prepared_smi == mol_to_mutate_withHs.GetProp('__smi'):
-                logging.warning(f"Duplicated mutation: {prepared_smi} {mol_to_mutate_withHs.GetProp('__smi')} ")
+                logging.warning(f"Duplicated mutation: {prepared_smi} {parent_smi} ")
                 continue
 
-            if timed(check_if_mol_is_dupl, f"2nd {mol_to_mutate_withHs.GetProp('__smi')}")(smi=prepared_smi, smi_uniq_set=smi_uniq_set_per_1_population, return_dupl=return_duplicates):
+            if check_if_mol_is_dupl(smi=prepared_smi, smi_uniq_set=smi_uniq_set, return_dupl=return_duplicates):
                 duplicate_smi_list.append(prepared_smi)
                 continue
 
@@ -537,7 +547,7 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
             data_to_insert_mol = list(data_to_insert_mol)
             data_to_insert_mol.append(original_parent_id)
 
-            logging.debug(f"return mut res for {mol_to_mutate_withHs.GetProp('__smi')} after {k} attempts in {round(time.time()-s, 3)}s")
+            logging.debug(f"return mut res for {parent_smi} after {k} attempts in {round(time.time()-s, 3)}s")
             yield prepared_smi, list(data_to_insert_mol)
 
     # return duplicates if not enough mols
@@ -833,6 +843,7 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
     # with Pool(min(len(mols_to_mutate_with_population_idx), ncpu*10), initializer=_init_pool, initargs=(smi_uniq_pool_per_population,)) as pool:
     n_population_n_chromosome_ind_list = [(i[1], i[2]) for i in mols_to_mutate_with_population_idx] #  (n_population, n_chromosome) = index for mol
     # logging.debug(f'init pool in {round(time.time()-s, 3)} s')
+
     for mut_res in pool.imap_unordered(partial(_mp_mutate_mol_with_smi_uniq_per_population,
     # for mut_res in map(partial(_mp_mutate_mol_with_smi_uniq_per_population,
                                               n_iteration=n_iteration,
@@ -849,8 +860,10 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                                               # max_attempt=4,
                                               db_fname=db_fname,
                                               timeout=timeout,
+                                              # random_ob=random_obj,
                                               **kwargs),
                                       mols_to_mutate_with_population_idx):
+        # s1 = time.time()
         n_population, n_chromosome, eta_time, res = mut_res
         mols_to_mutate_with_population_idx[n_population_n_chromosome_ind_list.index((n_population, n_chromosome))][0].SetDoubleProp('__ETA_mut', eta_time)
         if not res:
@@ -866,7 +879,7 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                         duplicated_mols.append(mols_to_mutate_with_population_idx[n_population_n_chromosome_ind_list.index((n_population, n_chromosome))])
                         continue
                     else:
-                        logging.debug(f'Allow co-occurred mutation. N_attempt: {n_attempt} for parent mol: {mols_to_mutate_with_population_idx[n_population_n_chromosome_ind_list.index((n_population, n_chromosome))][0].GetProp("_Name")}')
+                        logging.debug(f'Iteration {n_iteration} allow co-occurred mutation. N_attempt: {n_attempt} for parent mol: {mols_to_mutate_with_population_idx[n_population_n_chromosome_ind_list.index((n_population, n_chromosome))][0].GetProp("_Name")}')
                 else:
                     new_smi_pool.add(mutation_smi)
 
@@ -874,10 +887,15 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
             if data_to_insert_mol:
                 data_to_insert_mol_list.append(tuple(data_to_insert_mol))
 
+
+    logging.debug(f'Iteration {n_iteration} finish collecting mutations in {round(time.time()-s, 3)}s')
+
+    # s1 = time.time()
     smi_uniq_pool.update(new_smi_pool)
+    # logging.debug(f'finish updating smi pool after mutation in {round(time.time() - s1, 3)}s')
 
     if not return_duplicates and duplicated_mols and n_attempt < 2:
-        logging.debug(f'Co-occurred duplicates. Rerun procedure {n_attempt}')
+        logging.debug(f'Iteration {n_iteration} co-occurred duplicates. Rerun procedure {n_attempt}')
         new_res, data_to_insert_mol_new_list, failed_new_mutations =  __mp_mutate_population(mols_to_mutate_with_population_idx=duplicated_mols,
                                           tautomerization=tautomerization, fragment_db=fragment_db,
                                           sample_func=sample_func, n_iteration=n_iteration,
@@ -885,14 +903,14 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                                           physchem_range_dict=physchem_range_dict, prefix=prefix,
                                           smi_uniq_pool=smi_uniq_pool,
                                           ncpu=ncpu, n_attempt=2, db_fname=db_fname, pool=pool,
-                                          timeout=25,
+                                          timeout=25, #random_obj=random_obj,
                                           **kwargs)
         failed_mutations.extend(failed_new_mutations)
         result.extend(new_res)
         data_to_insert_mol_list.extend(data_to_insert_mol_new_list)
             # yield res
 
-    logging.debug(f'Finish mutation procedure in {round(time.time()-s, 3)} s')
+    logging.debug(f'Iteration {n_iteration} finish mutation procedure in {round(time.time()-s, 3)} s')
     return result, data_to_insert_mol_list, failed_mutations
 
 def supply_parent_child_mols(d):
@@ -979,6 +997,7 @@ def __mutate_replicas_population(replicas_populations,
                                  pool,
                                  mode='mutation',
                                  batch_size=100,
+                                random_obj=None,
                                  **kwargs):
     """
 
@@ -1020,7 +1039,8 @@ def __mutate_replicas_population(replicas_populations,
 
     indx_list = range(len(mols_to_mutate_with_population_idx))
     eta_list = [mols_to_mutate_with_population_idx[indx][0].GetDoubleProp('__ETA_mut') for indx in indx_list]
-    indx_list_sorted = sorted(indx_list, key=lambda x: eta_list[indx_list.index(x)], reverse=True)
+    # indx_list_sorted = sorted(indx_list, key=lambda x: eta_list[indx_list.index(x)], reverse=True)
+    indx_list_sorted = sorted(indx_list, key=lambda x: eta_list[x], reverse=True)
     mols_to_mutate_with_population_idx = mols_to_mutate_with_population_idx[indx_list_sorted]
     logging.debug(f'sorted mols by __ETA_mut: {[mol_tuple[0].GetDoubleProp("__ETA_mut") for mol_tuple in mols_to_mutate_with_population_idx]}')
 
@@ -1102,6 +1122,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                        return_n_mol=1,  # max_size=None,
                        ncores=1,#
                        protected_user_ids=set(),
+                       smi_uniq_set=set(),
                        tautomerization=False,
                        sample_func=None,
                        max_mw=None, max_rtb=None, max_logp=None, max_tpsa=None,
@@ -1126,6 +1147,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
     rng = random.Random()
     rng.seed((os.getpid() << 16) ^ int(time.time() * 1000))
 
+    duplicate_smi_list = []
     mol_to_mutate_withHs = Chem.rdchem.Mol(mol_to_mutate_withHs)
 
     # if not max_size and ('max_size' not in kwargs or kwargs['max_size'] is None):
@@ -1246,11 +1268,14 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
         if mutated_res:
             mutated_mol = mutated_res[1]
             if max_mw or max_rtb or max_logp or max_tpsa:  # and all([i in physchem_range_dict.keys() for i in ['max_mw_plus_range', 'max_rtb_plus_range', 'max_logp_plus_range', 'max_tpsa_plus_range']]):
-                mol_mw, mol_rtb, mol_logp, mol_tpsa = timed(database.calc_properties_for_filter)(mutated_mol)
+                mol_mw, mol_rtb, mol_logp, mol_tpsa = database.calc_properties_for_filter(mutated_mol)
                 if ((mol_mw and mol_mw > max_mw) or (mol_rtb and mol_rtb > max_rtb)
                         or (mol_logp and mol_logp > max_logp) or (mol_tpsa and mol_tpsa > max_tpsa)):
                     continue
-            yield mutated_mol
+            if mutated_res[0] in smi_uniq_set:
+                duplicate_smi_list.append((mutated_res[0], mutated_mol))
+                continue
+            yield mutated_res[0], mutated_mol
 
     kwargs['replace_cycles'] = True
     items_cycle_true = get_replacements(mol_to_mutate_withHs_neutralized,
@@ -1265,16 +1290,21 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                              **kwargs)
     s = time.time()
     items_cycle_true = list(items_cycle_true)
-    mask = ~np.isin(np.array(items_cycle_true), np.array(items), assume_unique=False)  # vectorized
-    print(mask)
-    items_cycle_true_unique = items_cycle_true[mask].tolist()
-    logging.debug(f'remove dupl items: {len(items_cycle_true_unique)} in {round(time.time()-s, 3)}s')
+    seen = set(items)
+    items_cycle_true_unique = []
+    for replacement in items_cycle_true:
+        if replacement not in seen:
+            items_cycle_true_unique.append(replacement)
+            seen.add(replacement)
+    logging.debug(f'remove dupl items: {len(items_cycle_true_unique)} in {round(time.time() - s, 3)}s')
 
     for mutated_res in get_mols_from_replacements(mol1=mol_to_mutate_withHs_neutralized,
     rng.shuffle(items_cycle_true_unique)
+    mol_gen1 = get_mols_from_replacements(mol1=mol_to_mutate_withHs_neutralized,
                                                   radius=kwargs['radius'],
                                                   replacements=items_cycle_true_unique,
-                                                  return_mol=True):
+                                                  return_mol=True)
+    for mutated_res in mol_gen1:
         if mutated_res:
             mutated_mol = mutated_res[1]
             if max_mw or max_rtb or max_logp or max_tpsa:  # and all([i in physchem_range_dict.keys() for i in ['max_mw_plus_range', 'max_rtb_plus_range', 'max_logp_plus_range', 'max_tpsa_plus_range']]):
@@ -1282,8 +1312,16 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                 if ((mol_mw and mol_mw > max_mw) or (mol_rtb and mol_rtb > max_rtb)
                         or (mol_logp and mol_logp > max_logp) or (mol_tpsa and mol_tpsa > max_tpsa)):
                     continue
-            yield mutated_mol
+            if mutated_res[0] in smi_uniq_set:
+                duplicate_smi_list.append((mutated_res[0], mutated_mol))
+                continue
+            yield mutated_res[0], mutated_mol
 
+    # return duplicated mols if nothing else were found
+    for (mutated_smi, mutated_mol) in duplicate_smi_list:
+        yield mutated_smi, mutated_mol
+
+    return None
 
     # res = list(mutate_mol(mol_to_mutate_withHs_neutralized,
     #                            protected_ids=protected_ids_after_neutralization,
