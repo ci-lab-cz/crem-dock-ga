@@ -259,7 +259,7 @@ def mp_mutate_mol_with_smi_uniq_per_population(mol_to_mutate_withHs, n_populatio
         res = run_with_timeout(mp_mutate_mol, kwargs=kwargs, timeout=timeout)
     except TimeoutError:
         logging.debug(f"Mutation generation timed out! mol: {mol_to_mutate_withHs.GetProp('__smi')} "
-                      f"in {round(time.time()-s, 3)}s ETA:{mol_to_mutate_withHs.GetProp('__ETA_mut')}")
+                      f"in {round(time.time()-s, 3)}s ETA: {mol_to_mutate_withHs.GetProp('__ETA_mut')}")
         res = []
     # res = mp_mutate_mol(mol_to_mutate_withHs=mol_to_mutate_withHs,
     #                     smi_uniq_set_per_1_population=smi_uniq_set_per_1_population,
@@ -326,7 +326,7 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
         if len(return_res_list) >= return_n_mol:
             logging.debug(f'mutate mol: return mol for {mol_to_mutate_withHs.GetProp("__smi")} '
                           f"in {round(time.time() - start_time, 3)} s "
-                          f"ETA: {mol_to_mutate_withHs.GetProp('__ETA_mut')}"
+                          f"ETA: {round(mol_to_mutate_withHs.GetProp('__ETA_mut'), 3)}"
                           )
             return return_res_list
 
@@ -487,11 +487,11 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
 
         if mutated_mol:
             smi = Chem.MolToSmiles(Chem.RemoveHs(mutated_mol), isomericSmiles=True)
-            if check_if_mol_is_dupl(smi=smi, smi_uniq_set=smi_uniq_set_per_1_population, return_dupl=return_duplicates):
+            if timed(check_if_mol_is_dupl)(smi=smi, smi_uniq_set=smi_uniq_set_per_1_population, return_dupl=return_duplicates):
                 duplicate_smi_list.append(smi)
                 continue
 
-            mutated_mol = prepare_mutation(mol=mutated_mol, parent_mol=mol_to_mutate_withHs,
+            mutated_mol = timed(prepare_mutation)(mol=mutated_mol, parent_mol=mol_to_mutate_withHs,
                                            protected_user_ids=protected_user_ids,
                                            tautomerization=tautomerization)
             # try:
@@ -503,7 +503,7 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
             #     logging.debug(f"Stereoisomer generation timed out! mol: {smi}")
             #     continue
 
-            data_to_insert_mol = database.prep_data_for_insert(
+            data_to_insert_mol = timed(database.prep_data_for_insert)(
                 maxIsomers=1,
                 max_mw=max_mw,
                 max_rtb=max_rtb,
@@ -523,7 +523,7 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
                 logging.warning(f"Duplicated mutation: {prepared_smi} {mol_to_mutate_withHs.GetProp('__smi')} ")
                 continue
 
-            if check_if_mol_is_dupl(smi=prepared_smi, smi_uniq_set=smi_uniq_set_per_1_population, return_dupl=return_duplicates):
+            if timed(check_if_mol_is_dupl, f"2nd {mol_to_mutate_withHs.GetProp('__smi')}")(smi=prepared_smi, smi_uniq_set=smi_uniq_set_per_1_population, return_dupl=return_duplicates):
                 duplicate_smi_list.append(prepared_smi)
                 continue
 
@@ -854,7 +854,6 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
             failed_mutations.append([n_population, n_chromosome])
         else:
             mutation_smi, data_to_insert_mol = res[0]
-            print(mutation_smi)
             if not mutation_smi:
                 failed_mutations.append([n_population, n_chromosome])
                 continue
@@ -1242,7 +1241,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
         if mutated_res:
             mutated_mol = mutated_res[1]
             if max_mw or max_rtb or max_logp or max_tpsa:  # and all([i in physchem_range_dict.keys() for i in ['max_mw_plus_range', 'max_rtb_plus_range', 'max_logp_plus_range', 'max_tpsa_plus_range']]):
-                mol_mw, mol_rtb, mol_logp, mol_tpsa = database.calc_properties_for_filter(mutated_mol)
+                mol_mw, mol_rtb, mol_logp, mol_tpsa = timed(database.calc_properties_for_filter)(mutated_mol)
                 if ((mol_mw and mol_mw > max_mw) or (mol_rtb and mol_rtb > max_rtb)
                         or (mol_logp and mol_logp > max_logp) or (mol_tpsa and mol_tpsa > max_tpsa)):
                     continue

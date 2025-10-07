@@ -45,11 +45,11 @@ def run_with_timeout(func, args=(), kwargs=None, timeout=5):
 import time
 from functools import wraps
 
-def timed(func):
+def timed(func, message=''):
     @wraps(func)
     def wrapper(*args, **kwargs):
         s = time.time()
         out = func(*args, **kwargs)
-        print(f"{func.__name__}() took {time.time() - s:.6f} s")
+        print(f"{func.__name__} {message} took {time.time() - s:.6f} s")
         return out
     return wrapper
