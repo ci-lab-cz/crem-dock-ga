@@ -32,6 +32,7 @@ from auxiliary import init_worker
 
 import warnings
 warnings.filterwarnings("ignore", category=UserWarning)
+warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 import multiprocessing.pool as mp_pool
 
@@ -249,17 +250,17 @@ class GeneticAlgorithm(object):
 
             if self.protonation:
                 s = time.time()
-                logging.debug(f'iteration {self.n_iteration}, start protonation')
+                logging.debug(f'Iteration {self.n_iteration} start protonation')
                 eadb.add_protonation(db_fname=self.out_dbname, program=self.protonation, tautomerize=False,
                                      add_sql=add_sql)
-                logging.debug(f'iteration {self.n_iteration}, end protonation '
+                logging.debug(f'Iteration {self.n_iteration} end protonation '
                               f'in {round(time.time() - s, 3)} s')
             # logging.debug(f'iteration {iteration}, start mols selection for docking')
             # can use mols from chromosomes?
             mols = list(eadb.select_mols_to_dock(conn, add_sql=add_sql))
 
             s = time.time()
-            logging.debug(f'iteration {self.n_iteration}, start docking for {len(mols)} mols')
+            logging.debug(f'Iteration {self.n_iteration} start docking for {len(mols)} mols')
 
             if len(mols) == 0:
                 return
@@ -296,7 +297,7 @@ class GeneticAlgorithm(object):
                                 eadb.update_db(db_conn=conn, mol_id=mol_id, data=res)
                 finally:
                     os.remove(tmp_config_file.name)
-                    logging.debug(f'iteration {self.n_iteration}, end docking for {n} mols '
+                    logging.debug(f'Iteration {self.n_iteration} end docking for {n} mols '
                                   f'in {round(time.time() - s, 3)} s')
 
             else:
@@ -316,20 +317,20 @@ class GeneticAlgorithm(object):
                         if res:
                             eadb.update_db(db_conn=conn, mol_id=mol_id, data=res)
 
-                    logging.debug(f'iteration {self.n_iteration}, end rescoring docking for {n} mols')
+                    logging.debug(f'Iteration {self.n_iteration} end rescoring docking for {n} mols')
 
             molids = None if not smi_list else [i[0] for i in database.get_terms(conn=conn,
                                                                                  smi_list=smi_list, terms=['id'])]
 
             self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
 
-            logging.debug(f'iteration {self.n_iteration}, Start  DB update, rmsd and plif calculation')
+            logging.debug(f'Iteration {self.n_iteration} Start  DB update, rmsd and plif calculation')
             database.update_db(conn,
                                mol_ids=molids,
                                plif_ref=self.plif_list, plif_protein_fname=self.plif_protein_fname,
                                pool=self.pool,
                                ncpu=self.ncpu)
-            logging.debug(f'iteration {self.n_iteration}, DB was updated, rmsd and plif were calculted')
+            logging.debug(f'Iteration {self.n_iteration} DB was updated, rmsd and plif were calculted')
 
             # res = dict()
             # mol_data = database.get_docked_mol_data(self._conn, self.n_iteration)
@@ -343,7 +344,7 @@ class GeneticAlgorithm(object):
 
         # if self.gen_mode =='parallel':
         if len(self.terms) > 0:
-            logging.debug('Calc update mol fitness')
+            logging.debug(f'Calc update mol fitness Iteration {self.n_iteration} ')
             dynamic_fitness.calc_and_save_mol_fitness(db_fname=self.out_dbname,
                                                       sigmoid_param_dict=self.sigmoid_param_dict,
                                                       terms=self.terms, cutoff_dict=self.cutoff_dict,
@@ -352,7 +353,7 @@ class GeneticAlgorithm(object):
                                                       terms_to_maximize=self.terms_to_maximize,
                                                       pool=self.pool, molids=molids)
 
-        #     logging.debug('start update dynamic fitness')
+            logging.debug(f'end update dynamic fitness Iteration {self.n_iteration} ')
         #     update_all_fitnesses, self.sigmoid_param_dict = dynamic_fitness.update_gene_fitness(
         #         db_fname=self.out_dbname,
         #         sigmoid_param_dict=self.sigmoid_param_dict,
@@ -422,7 +423,7 @@ class GeneticAlgorithm(object):
         assign _atom_contribution property to each mol_to_mutate_withHs in populations if have not set up yet
         :return:
         """
-        logging.debug(f'start atom contribution assignation iteration: {self.n_iteration}')
+        logging.debug(f'start atom contribution assignation Iteration {self.n_iteration} ')
         # TODO redo to more efficient way
 
         smi_list = [mol.GetProp('__smi') for population in self.current_replicas_populations for mol in
@@ -445,7 +446,7 @@ class GeneticAlgorithm(object):
                         mol.SetProp('_mol_atom_contrib', atom_contrib_dict[mol.GetProp('__smi')])
                         mol.SetProp('_protected_contrib_canon_ids', canon_idxs_contrib_dict[mol.GetProp('__smi')])
 
-            logging.debug(f'end atom contribution assignation iteration: {self.n_iteration}')
+            logging.debug(f'end atom contribution assignation Iteration {self.n_iteration} ')
         finally:
             conn.close()
 
@@ -596,7 +597,6 @@ class GeneticAlgorithm(object):
                                                  ncores=ncores, prefix=self.prefix,
                                                  smi_uniq_set_per_1_population=initial_smi_uniq_pool,
                                                  # max_size_by_user=max_size_by_user,
-                                                 max_attempt=7,
                                                  db_fname=self.out_dbname,
                                                  timeout=1000,
                                                  **kwargs),
@@ -638,7 +638,7 @@ class GeneticAlgorithm(object):
 
                 initial_smi_uniq_pool.update(uniq_smi_list)
                 eadb.insert_db(self.out_dbname, data=prepared_data_to_db_list, cols=cols)
-                logging.debug(f'iteration {self.n_iteration}, {len(prepared_data_to_db_list)} new molecules were inserted in DB')
+                logging.debug(f'Iteration {self.n_iteration} {len(prepared_data_to_db_list)} new molecules were inserted in DB')
 
                 self.make_docking(smi_list=uniq_smi_list)
 
@@ -852,7 +852,7 @@ class GeneticAlgorithm(object):
         """Create a new replicas_populations using the genetic operators (selection,
         crossover, and mutation) supplied.
         """
-        logging.debug(f'fill new_replicas_population iteration started:{self.n_iteration}')
+        logging.debug(f'fill new_replicas_population Iteration {self.n_iteration} started')
 
         # sqlite3 connection cannot be pass to multiple pool  self.close_db()
 
@@ -865,7 +865,7 @@ class GeneticAlgorithm(object):
         elif self.n_iteration > 100:
             batch_size = 2500
 
-        logging.debug(f'start mutate new replicas_populations. Iteration {self.n_iteration}')
+        logging.debug(f'start mutate new replicas_populations for Iteration {self.n_iteration} ')
         new_replicas_population, new_smi_uniq_pool_per_population, n_mol, current_duplication_mol_iter_rate = mutation.mutate_replicas_populations(
             db_fname=self.out_dbname,
             replicas_populations=self.current_replicas_populations,
@@ -881,7 +881,7 @@ class GeneticAlgorithm(object):
             scoring=self.dock_scoring, norm_func=self.norm_func, n_mol_fitness_terms=len(self.terms),
             plif_protein_fname=self.plif_protein_fname,
             **kwargs)
-        logging.debug(f'finish mutate new replicas_populations. Iteration {self.n_iteration}')
+        logging.debug(f'finish mutate new replicas_populations for Iteration {self.n_iteration} ')
 
         if self.stop_if_converged:
             self.current_duplication_mol_iter_rate = current_duplication_mol_iter_rate
@@ -917,11 +917,11 @@ class GeneticAlgorithm(object):
         self.smi_uniq_pool_per_population = new_smi_uniq_pool_per_population
         self.n_mol = n_mol
 
-        logging.debug(f'docking step iteration started:{self.n_iteration}')
+        logging.debug(f'docking step Iteration {self.n_iteration} started')
         self.make_docking()
-        logging.debug(f'docking step iteration finished:{self.n_iteration}')
+        logging.debug(f'docking step Iteration {self.n_iteration} finished')
 
-        logging.debug(f'accept mutation iteration started:{self.n_iteration}')
+        logging.debug(f'accept mutation Iteration {self.n_iteration} started')
 
         conn = self.get_conn()
         try:
@@ -941,7 +941,7 @@ class GeneticAlgorithm(object):
                                                                          verbose=self.verbose,
                                                                          norm_func=self.norm_func,
                                                                          pool=self.pool)
-            logging.debug(f'accept mutation iteration finished:{self.n_iteration}')
+            logging.debug(f'accept mutation Iteration {self.n_iteration} finished')
         finally:
             conn.close()
 
@@ -979,7 +979,7 @@ class GeneticAlgorithm(object):
                                                                             plif_protein_fname=self.plif_protein_fname,
                                                                             pool=self.pool,
                                                                             dock_scoring=self.dock_scoring)
-            logging.debug(f'Finish atom contrib calculation in {round(time.time() - s, 3)} s')
+            logging.debug(f'Finish atom contrib calculation for Iteration {self.n_iteration} in {round(time.time() - s, 3)} s')
             self.assign_atom_contribution()
 
         self.calculate_chromosome_fitness()
@@ -990,13 +990,13 @@ class GeneticAlgorithm(object):
                                                     db_fname_crossover=self.crossover_db,
                                                     radius=kwargs['radius'],
                                                     ncpu=self.ncpu)
-        logging.info('Finish initial iteration.')
+        logging.info('Finish initial Iteration')
 
     def create_next_generation(self, **kwargs):
         """Create subsequent populations, calculate the replicas_populations fitness and
         """
         self.__create_new_population(**kwargs)
-        logging.info(f'create_new_population iteration: {self.n_iteration}')
+        logging.info(f'create_new_population Iteration {self.n_iteration} ')
         conn = self.get_conn()
         try:
             database.log_last_iteration_to_db(conn=conn,
@@ -1005,35 +1005,35 @@ class GeneticAlgorithm(object):
             conn.close()
 
         if self.calc_contrib:
-            logging.debug(f'Start calculation of atom contribution iteration: {self.n_iteration}')
+            logging.debug(f'Start calculation of atom contribution for Iteration {self.n_iteration} ')
             get_atom_contribution.calculate_and_add_to_db_atom_contribution(db_fname=self.out_dbname,
                                                                             population_replicas=self.current_replicas_populations,
                                                                             ncpu=self.ncpu, config=self.config,
                                                                             plif_protein_fname=self.plif_protein_fname,
                                                                             pool=self.pool,
                                                                             dock_scoring=self.dock_scoring)
-            logging.debug(f'End calculation of atom contribution iteration: {self.n_iteration}')
+            logging.debug(f'End calculation of atom contribution for Iteration {self.n_iteration} ')
 
-            logging.debug(f'Start assignation of atom contribution iteration: {self.n_iteration}')
+            logging.debug(f'Start assignation of atom contribution for Iteration {self.n_iteration} ')
             self.assign_atom_contribution()
-            logging.debug(f'End assignation of atom contribution iteration: {self.n_iteration}')
+            logging.debug(f'End assignation of atom contribution for Iteration {self.n_iteration} ')
 
-        logging.debug(f'Start calculate population fitness iteration: {self.n_iteration}')
+        logging.debug(f'Start calculate population fitness for Iteration {self.n_iteration} ')
         self.calculate_chromosome_fitness()
         self.calculate_and_log_population_fitness()
-        logging.debug(f'End calculate population fitness iteration: {self.n_iteration}')
+        logging.debug(f'End calculate population fitness for Iteration {self.n_iteration} ')
 
         # self.rank_populations()
 
         if self.mutation_rate < 1:
-            logging.debug(f'Start crossover db update iteration: {self.n_iteration}')
+            logging.debug(f'Start crossover db update for Iteration {self.n_iteration} ')
             crossover.create_or_update_crossover_db(self.mols_from_last_generation(),
                                                     db_fname_crossover=self.crossover_db,
                                                     radius=kwargs['radius'],
                                                     ncpu=self.ncpu)
-            logging.debug(f'End crossover db update iteration: {self.n_iteration}')
+            logging.debug(f'End crossover db update for Iteration {self.n_iteration} ')
         # if self.verbose:
-        logging.debug("Iteration: {0}. Fitness: {1}\n".format(self.n_iteration, self.best_population()[0]))
+        logging.debug("Iteration {0} Fitness: {1}\n".format(self.n_iteration, self.best_population()[0]))
 
     def restore_population_from_db(self):
         # to check/continue interrupted docking
@@ -1117,17 +1117,17 @@ class GeneticAlgorithm(object):
                 # self.__add_db_columns()
                 self.__create_first_generation(max_attempt=2,
                                                rescore_only=rescore_only, **kwargs)
-                logging.info(f'initial iteration created: {self.n_iteration}')
+                logging.info(f'initial Iteration {self.n_iteration} created')
                 # self.pool.close()
                 # self.pool.join()
                 # _POOL = None
 
             elif self.n_iteration == 0:
-                logging.info(f'Restart initial iteration from: {self.n_iteration}')
+                logging.info(f'Restart initial iteration from Iteration {self.n_iteration}')
                 self.make_docking()
                 self.__create_first_generation(restart=True, max_attempt=2,
                                                rescore_only=rescore_only, **kwargs)
-                logging.info(f'initial iteration created: {self.n_iteration}')
+                logging.info(f'initial Iteration {self.n_iteration} created')
                 # self.pool.close()
                 # self.pool.join()
                 # _POOL = None
@@ -1135,7 +1135,7 @@ class GeneticAlgorithm(object):
             for self.n_iteration in range(self.n_iteration + 1, self.generations + 1):
                 # self.pool = get_pool(ncpu=self.ncpu)
                 s = time.time()
-                logging.info(f'Start iteration: {self.n_iteration}')
+                logging.info(f'Start Iteration {self.n_iteration} ')
                 self.create_next_generation(**kwargs)
                 logging.info(f'Iteration {self.n_iteration} has been completed in {round(time.time() - s, 1)} s')
                 if self.stop_if_converged and (
@@ -1167,7 +1167,7 @@ class GeneticAlgorithm(object):
         cur.close()
         if smi_failed_docking:
             logging.warning(f'Warning. There are molecules which cannot be docked: '
-                            f'{", ".join(smi_failed_docking)} from the {self.n_iteration} iteration.'
+                            f'{", ".join(smi_failed_docking)} from the Iteration {self.n_iteration} '
                             f'It will be replaced by random mols from the current population.\n')
             for population in self.current_replicas_populations:
                 for idx, chromosome in enumerate(population.chromosomes):
@@ -1558,7 +1558,7 @@ def main():
         if iteration is None:
             raise IOError("The last iteration could not be retrieved from the database. Please check it.")
         # make_docking = True
-        logging.info(f'Start iteration from: {iteration - 1}')
+        logging.info(f'Start iteration from Iteration {iteration - 1} ')
 
     else:
         database.create_db(args.output, args, args_to_save=['protein_h'])

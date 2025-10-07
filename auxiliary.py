@@ -42,3 +42,14 @@ def run_with_timeout(func, args=(), kwargs=None, timeout=5):
         signal.signal(signal.SIGALRM, old_handler)
         return res
 
+import time
+from functools import wraps
+
+def timed(func):
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        s = time.time()
+        out = func(*args, **kwargs)
+        print(f"{func.__name__}() took {time.time() - s:.6f} s")
+        return out
+    return wrapper
