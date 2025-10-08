@@ -1,8 +1,10 @@
-import itertools
+# import itertools
 import logging
+import multiprocessing
 import os
 import tempfile
 import subprocess
+import time
 
 from rdkit import Chem
 from rdkit.Chem import AllChem
@@ -19,8 +21,10 @@ import sqlite3
 from itertools import chain
 from functools import partial
 import database
-# import multiprocessing, logging; multiprocessing.log_to_stderr(logging.DEBUG)
+from auxiliary import timed
 
+# import multiprocessing, logging; multiprocessing.log_to_stderr(logging.DEBUG)
+# @timed
 def rescore_gnina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_complex=1):
     """
 
@@ -72,7 +76,7 @@ def rescore_gnina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_comp
     return mol_id, {'docking_score': score,
                     'mol_block': mol_block,
                     'pdb_block': pdbqt_out}
-
+# @timed
 def rescore_qvina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_complex=1):
     """
 
@@ -83,7 +87,7 @@ def rescore_qvina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_comp
     :return:  Score of the current pose
     """
 
-
+    s = time.time()
     mol_id = None
     if mol:
         ligand_pdbqt_string = preparation_for_docking.ligand_preparation(mol, boron_replacement=False)[0]
@@ -97,6 +101,7 @@ def rescore_qvina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_comp
 
     output_fd, output_fname = tempfile.mkstemp(suffix='_masking_output.pdbqt', text=True)
     ligand_fd, ligand_fname = tempfile.mkstemp(suffix='_ligand.pdbqt', text=True)
+    # print(ligand_fname)
 
     try:
         with open(ligand_fname, 'w') as f:
@@ -108,10 +113,10 @@ def rescore_qvina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_comp
               f'--cpu {ncpu_per_complex} ' \
               f'--num_modes 1'
 
-        # start_time = timeit.default_timer()
+        start_time = time.time()
         subprocess.run(cmd, shell=True, check=True, capture_output=True,
                        text=True)  # this will trigger CalledProcessError and skip next lines
-        # dock_time = round(timeit.default_timer() - start_time, 1)
+        dock_time = round(time.time() - start_time, 1)
 
         score, pdbqt_out = qvina_dock.__get_pdbqt_and_score(output_fname)
 
@@ -121,10 +126,11 @@ def rescore_qvina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_comp
         os.unlink(ligand_fname)
         os.unlink(output_fname)
 
+    # logging.debug(f'finish rescore qvina for in {round(time.time()-s)} s where dock_time is {dock_time} s')
     return mol_id, {'docking_score': score,
                     'mol_block': mol_block,
                     'pdb_block': pdbqt_out}
-
+# @timed
 def rescore_vinagpu(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_complex=1):
     """
 
@@ -176,7 +182,7 @@ def rescore_vinagpu(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_co
     return mol_id, {'docking_score': score,
                     'mol_block': mol_block,
                     'pdb_block': pdbqt_out}
-
+# @timed
 def rescore_vina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_complex=1):
     """
 
@@ -205,8 +211,9 @@ def rescore_vina(mol=None, config=None, ligand_pdbqt_string=None, ncpu_per_compl
                     'mol_block' : mol_block,
                     'pdb_block': ligand_pdbqt_string}
 
+# @timed
 def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncpu, config,
-                                              plif_protein_fname, pool, dock_scoring):
+                                              plif_protein_fname, dock_scoring):
     """
 
     :param db_fname:
@@ -217,6 +224,8 @@ def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncp
     :param dock_scoring: gnina or vina
     :return:
     """
+    logging.debug(f"atom contrib param: {ncpu}, {config}, {dock_scoring}")
+
     population_replicas_smiles = list \
         (set([mol.GetProp('__smi') for population in population_replicas for mol in population.chromosomes]))
 
@@ -241,51 +250,77 @@ def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncp
         conn.close()
         conn = None
 
-    logging.debug('start atom contribution calculation')
-    # pool_ncpu = ncpu // ncpu_per_complex
-    logging.debug('start atom contribution masking calculation')
-    masked_pdbqt_with_molid_list = []  # (mol_id, atom_id, pdbqt_with_masked_atom, docking_score_initial)
+    s1=time.time()
 
-    # with Pool(min(len(pdbqt_terms_mols_list), ncpu * 3)) as p:
-    for res in pool.starmap(masking,
-                         [(i[0], i[1], float(i[3])) for i in pdbqt_terms_mols_list]):
-        if res:
-            masked_pdbqt_with_molid_list.extend(res)
-    logging.debug('end atom contribution masking calculation')
-    logging.debug('start atom contribution docking calculation')
-    atom_contrib_with_molid_dict = {}  # {mol_id: {atom_id: docking_score_diff}}
-    ncpu_per_complex = ncpu // len(masked_pdbqt_with_molid_list) + 5  # +10
-    # logging.debug(f'masking data: {len(masked_pdbqt_with_molid_list)}. {ncpu_per_complex}')
+    # ncpu_per_complex = 1
+    # dock_in_parallel = max(ncpu // ncpu_per_complex, 1)
+    # ncpu_per_complex = max(min(max(ncpu // len(pdbqt_terms_mols_list), 1), ncpu), 1)
+    # ncpu_per_complex = min(max(self.ncpu // len(mols), 1), self.ncpu)
 
-    with Pool(ncpu) as p:
-        for res in p.map(partial(masking_docking,
+    with multiprocessing.Pool(ncpu) as pool:
+        logging.debug('start atom contribution calculation')
+        # pool_ncpu = ncpu // ncpu_per_complex
+        s = time.time()
+        logging.debug('start atom contribution masking calculation')
+        masked_pdbqt_with_molid_list = []  # (mol_id, atom_id, pdbqt_with_masked_atom, docking_score_initial)
+
+        # with Pool(min(len(pdbqt_terms_mols_list), ncpu * 3)) as p:
+        for res in pool.starmap(masking,
+                             [(i[0], i[1], float(i[3])) for i in pdbqt_terms_mols_list]):
+            if res:
+                masked_pdbqt_with_molid_list.extend(res)
+        logging.debug(f'end atom contribution masking calculation {round(time.time()-s, 3)}s')
+        logging.debug('start atom contribution docking calculation')
+        atom_contrib_with_molid_dict = {}  # {mol_id: {atom_id: docking_score_diff}}
+        # ncpu_per_complex = max([ncpu // len(masked_pdbqt_with_molid_list), ncpu_per_complex]) #+ 5  # +10
+        # sort by pdbqt length
+        masked_pdbqt_with_molid_list = sorted(masked_pdbqt_with_molid_list, key=lambda x: len(x[2]), reverse=True)
+
+        # with Pool(ncpu) as p:
+    # dock_in_parallel = min(ncpu, len(masked_pdbqt_with_molid_list))
+    # ncpu_per_complex = max(ncpu // dock_in_parallel, 1) + 1
+    # dock_in_parallel = max(ncpu // ncpu_per_complex, 2)
+    # ncpu_per_complex = max(ncpu // dock_in_parallel, 1) + 3
+
+    dock_in_parallel = len(masked_pdbqt_with_molid_list)
+    ncpu_per_complex = max(10, ncpu//dock_in_parallel)
+
+    with multiprocessing.Pool(dock_in_parallel) as pool:
+        logging.debug(
+            f'masking data: {len(masked_pdbqt_with_molid_list)}. {ncpu_per_complex} {ncpu} processes: {pool._processes}')
+        s = time.time()
+        for res in pool.imap_unordered(partial(masking_docking,
                                  scoring=dock_scoring, config=config,
                                  ncpu_per_complex=ncpu_per_complex),
-                         masked_pdbqt_with_molid_list):
+                             masked_pdbqt_with_molid_list):
+                if res:
+                    mol_id, atom_id, score_diff = res
+                    if mol_id in atom_contrib_with_molid_dict.keys():
+                        atom_contrib_with_molid_dict[mol_id].update({atom_id: score_diff})
+                    else:
+                        atom_contrib_with_molid_dict[mol_id] = {atom_id: score_diff}
+        logging.debug(f'end atom contribution docking calculation {len(masked_pdbqt_with_molid_list)}. '
+                      f'{ncpu_per_complex} {ncpu} {dock_in_parallel} in {round(time.time()-s, 3)}s')
+
+        logging.debug('start atom contribution from docking calculation')
+
+        s = time.time()
+        masking_res_list = []
+        for mol_id, pdbqt_block, mol_block, _, smi in pdbqt_terms_mols_list:
+            masking_res_list.append((mol_id, pdbqt_block, mol_block, smi, atom_contrib_with_molid_dict[mol_id]))
+
+        mol_atom_contribution_res_list = []
+        # logging.debug(f'collect masking res in {round(time.time()-s, 3)}')
+
+        # with Pool(min(len(masking_res_list), ncpu * 3)) as p:
+        for res in pool.starmap(partial(get_molidx_atom_contribution,
+                                     plif_protein_fname=plif_protein_fname, scoring=dock_scoring),
+                             masking_res_list):
             if res:
-                mol_id, atom_id, score_diff = res
-                if mol_id in atom_contrib_with_molid_dict.keys():
-                    atom_contrib_with_molid_dict[mol_id].update({atom_id: score_diff})
-                else:
-                    atom_contrib_with_molid_dict[mol_id] = {atom_id: score_diff}
-    logging.debug('end atom contribution docking calculation')
-    logging.debug('start atom contribution from docking calculation')
-    masking_res_list = []
-    for mol_id, pdbqt_block, mol_block, _, smi in pdbqt_terms_mols_list:
-        masking_res_list.append((mol_id, pdbqt_block, mol_block, smi, atom_contrib_with_molid_dict[mol_id]))
+                mol_atom_contribution_res_list.append(res)
+        logging.debug(f'end atom contribution from docking calculation in {round(time.time()-s, 3)}s')
+        logging.debug(f'end atom contribution calculation in {round(time.time()-s1, 3)}s')
 
-    mol_atom_contribution_res_list = []
-
-    # with Pool(min(len(masking_res_list), ncpu * 3)) as p:
-    for res in itertools.starmap(partial(get_molidx_atom_contribution,
-                                 plif_protein_fname=plif_protein_fname, scoring=dock_scoring),
-                         masking_res_list):
-        if res:
-            mol_atom_contribution_res_list.append(res)
-    logging.debug('end atom contribution from docking calculation')
-    logging.debug(f'end atom contribution calculation')
-
-    pool = None
 
     conn = sqlite3.connect(db_fname)
     try:
@@ -295,6 +330,7 @@ def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncp
     finally:
         conn.close()
 
+# @timed
 def mask_atoms_by_H(ligand_pdbqt):
     '''
 
@@ -322,13 +358,14 @@ def mask_atoms_by_H(ligand_pdbqt):
             tmp_mol = '\n'.join(ligand_pdbqt_lines[:n] + [new_line] + ligand_pdbqt_lines[n + 1:])
             yield tmp_mol, (atom_id, atom_name, atom_type)
 
-
+# @timed
 def masking_docking(masked_pdbqt_with_molid_tuple,
                     scoring, config, ncpu_per_complex):
     """
 
     :return:
     """
+    s = time.time()
     mol_id, atom_id, tmp_pdbqt_with_masked_atom, docking_score_initial = masked_pdbqt_with_molid_tuple
     output, score_diff = None, None
 
@@ -352,9 +389,10 @@ def masking_docking(masked_pdbqt_with_molid_tuple,
         else:
             score_diff = round(score - docking_score_initial, 2)
 
+    # logging.debug(f"finish masked pdbqt for {mol_id} {len(tmp_pdbqt_with_masked_atom)} {len(tmp_pdbqt_with_masked_atom.splitlines())} in {round(time.time()-s, 3)}s")
     return mol_id, atom_id, score_diff
 
-
+# @timed
 def masking(mol_id, pdbqt_block, docking_score_initial):
     res = []
     for result in mask_atoms_by_H(pdbqt_block):
@@ -363,7 +401,7 @@ def masking(mol_id, pdbqt_block, docking_score_initial):
             res.append((mol_id, atom_id, tmp_pdbqt_with_masked_atom, docking_score_initial))
     return res
 
-
+# @timed
 def get_molidx_atom_contribution(mol_id, pdbqt_block, mol_block, smi,
                                  atom_contributions_dict, plif_protein_fname, scoring):
     pdbqt_bfactor = get_pdbqt_bfactor(pdbqt_block, atom_contributions_dict)
@@ -439,7 +477,7 @@ def get_molidx_atom_contribution(mol_id, pdbqt_block, mol_block, smi,
 #     #
 #     # return mol_id, pdbqt_bfactor, mol_atom_contributions_idx_list, protected_atoms
 
-
+# @timed
 def get_pdbqt_bfactor(ligand_pdbqt_block, ligand_atom_weights):
     """
 
@@ -467,6 +505,7 @@ def get_pdbqt_bfactor(ligand_pdbqt_block, ligand_atom_weights):
 
 
 # TODO ref_mol or mol block instead of smiles
+# @timed
 def get_mol_contrib_list(ref_mol, pdbqt_block, pdbqt_atom_contributions_dict,
                          plif_protein_fname, mol_id):
     """
@@ -539,7 +578,7 @@ def get_mol_contrib_list(ref_mol, pdbqt_block, pdbqt_atom_contributions_dict,
     mol_atom_contributions_list = sorted(mol_atom_contributions_list, key=lambda x: x[3], reverse=True)
     return mol_atom_contributions_list
 
-
+# @timed
 def get_protected_contrib_mol_atom_ids(mol, atom_contrib_list, scoring, smi=None):
     """
 
@@ -586,6 +625,7 @@ def get_protected_contrib_mol_atom_ids(mol, atom_contrib_list, scoring, smi=None
 
     return protected_ids
 
+# @timed
 def get_protected_contrib_smi_atom_canon_ids(mol, smi, protected_mol_ids):
     """
 

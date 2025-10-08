@@ -28,7 +28,7 @@ import mutation
 from arg_types import cpu_type, filepath_type
 
 import yaml
-from auxiliary import init_worker
+from auxiliary import init_worker, timed
 
 import warnings
 warnings.filterwarnings("ignore", category=UserWarning)
@@ -977,14 +977,16 @@ class GeneticAlgorithm(object):
 
         if self.calc_contrib:
             s = time.time()
-            get_atom_contribution.calculate_and_add_to_db_atom_contribution(db_fname=self.out_dbname,
+            self.close_pool()
+            timed(get_atom_contribution.calculate_and_add_to_db_atom_contribution)(db_fname=self.out_dbname,
                                                                             population_replicas=self.current_replicas_populations,
                                                                             ncpu=self.ncpu, config=self.config,
                                                                             plif_protein_fname=self.plif_protein_fname,
-                                                                            pool=self.pool,
+                                                                            # pool=self.pool,
                                                                             dock_scoring=self.dock_scoring)
             logging.debug(f'Finish atom contrib calculation for Iteration {self.n_iteration} in {round(time.time() - s, 3)} s')
-            self.assign_atom_contribution()
+            self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+            timed(self.assign_atom_contribution())
 
         self.calculate_chromosome_fitness()
         self.calculate_and_log_population_fitness()
@@ -1010,21 +1012,24 @@ class GeneticAlgorithm(object):
 
         if self.calc_contrib:
             logging.debug(f'Start calculation of atom contribution for Iteration {self.n_iteration} ')
+            s = time.time()
+            self.close_pool()
             get_atom_contribution.calculate_and_add_to_db_atom_contribution(db_fname=self.out_dbname,
                                                                             population_replicas=self.current_replicas_populations,
                                                                             ncpu=self.ncpu, config=self.config,
                                                                             plif_protein_fname=self.plif_protein_fname,
-                                                                            pool=self.pool,
+                                                                            # pool=self.pool,
                                                                             dock_scoring=self.dock_scoring)
-            logging.debug(f'End calculation of atom contribution for Iteration {self.n_iteration} ')
-
+            logging.debug(f'End calculation of atom contribution for Iteration {self.n_iteration} in {round(time.time()-s, 3)} s')
+            self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
             logging.debug(f'Start assignation of atom contribution for Iteration {self.n_iteration} ')
+            s = time.time()
             self.assign_atom_contribution()
-            logging.debug(f'End assignation of atom contribution for Iteration {self.n_iteration} ')
+            logging.debug(f'End assignation of atom contribution for Iteration {self.n_iteration} in {round(time.time()-s, 3)} s')
 
         logging.debug(f'Start calculate population fitness for Iteration {self.n_iteration} ')
-        self.calculate_chromosome_fitness()
-        self.calculate_and_log_population_fitness()
+        timed(self.calculate_chromosome_fitness())
+        timed(self.calculate_and_log_population_fitness())
         logging.debug(f'End calculate population fitness for Iteration {self.n_iteration} ')
 
         # self.rank_populations()
@@ -1068,17 +1073,20 @@ class GeneticAlgorithm(object):
             self.calculate_and_log_population_fitness()
 
             if self.calc_contrib:
-                get_atom_contribution.calculate_and_add_to_db_atom_contribution(db_fname=self.out_dbname,
+                self.close_pool()
+                timed(get_atom_contribution.calculate_and_add_to_db_atom_contribution)(db_fname=self.out_dbname,
                                                                                 population_replicas=self.current_replicas_populations,
                                                                                 ncpu=self.ncpu, config=self.config,
                                                                                 plif_protein_fname=self.plif_protein_fname,
-                                                                                pool=self.pool,
+                                                                                # pool=self.pool,
                                                                                 dock_scoring=self.dock_scoring)
-                self.assign_atom_contribution()
+                self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+                timed(self.assign_atom_contribution())
         finally:
-            if self.pool._state not in (mp_pool.CLOSE, mp_pool.TERMINATE):
-                self.pool.close()
-                self.pool.join()
+            self.close_pool()
+            # if self.pool._state not in (mp_pool.CLOSE, mp_pool.TERMINATE):
+            #     self.pool.close()
+            #     self.pool.join()
 
     def run(self, rescore_only=False, **kwargs):
         """

@@ -72,27 +72,27 @@ def mutate_replicas_populations(db_fname,
             population, population.n, random_object=random_object, mutation_rate=mutation_rate)
 
         # add extra prolif guided mutation for the best molecule
-        mols_with_fitness = dynamic_fitness.calculate_full_fitness(
-            parents_and_children_list=population.chromosomes,
-            n_mol_fitness_terms=n_mol_fitness_terms,
-            scoring=scoring, pool=pool, norm_func=norm_func)
-        if len(mols_with_fitness)>0:
-            best_mol_idx = np.argmax(mols_with_fitness[:, 1])
-            best_smi = mols_with_fitness[best_mol_idx, 0].GetProp('__smi')
-            if best_smi not in population.best_mol_set:
-                population.best_mol_set.add(best_smi)
-                population.best_mol = mols_with_fitness[best_mol_idx, 0]
-                population.best_mol_idx = best_mol_idx
-                # population.best_dock_score = mols_with_fitness[best_mol_idx, 0].GetDoubleProp('_docking_score')
-                logging.debug('Choose best mol for prolif guided mutation: '
-                              f'{best_smi} '
-                              f'{mols_with_fitness[best_mol_idx, 0].GetProp("_Name")} '
-                              f'{mols_with_fitness[best_mol_idx, 0].GetDoubleProp("_docking_score")} '
-                              f'{mols_with_fitness[best_mol_idx, 0].GetDoubleProp("_mol_fitness") if mols_with_fitness[best_mol_idx, 0].HasProp("_mol_fitness") else ""} '
-                              f'{mols_with_fitness[best_mol_idx, 1]}')
-            else:
-                population.best_mol = None
-                population.best_mol_idx = None
+        # mols_with_fitness = dynamic_fitness.calculate_full_fitness(
+        #     parents_and_children_list=population.chromosomes,
+        #     n_mol_fitness_terms=n_mol_fitness_terms,
+        #     scoring=scoring, pool=pool, norm_func=norm_func)
+        # if len(mols_with_fitness)>0:
+        #     best_mol_idx = np.argmax(mols_with_fitness[:, 1])
+        #     best_smi = mols_with_fitness[best_mol_idx, 0].GetProp('__smi')
+        #     if best_smi not in population.best_mol_set:
+        #         population.best_mol_set.add(best_smi)
+        #         population.best_mol = mols_with_fitness[best_mol_idx, 0]
+        #         population.best_mol_idx = best_mol_idx
+        #         # population.best_dock_score = mols_with_fitness[best_mol_idx, 0].GetDoubleProp('_docking_score')
+        #         logging.debug('Choose best mol for prolif guided mutation: '
+        #                       f'{best_smi} '
+        #                       f'{mols_with_fitness[best_mol_idx, 0].GetProp("_Name")} '
+        #                       f'{mols_with_fitness[best_mol_idx, 0].GetDoubleProp("_docking_score")} '
+        #                       f'{mols_with_fitness[best_mol_idx, 0].GetDoubleProp("_mol_fitness") if mols_with_fitness[best_mol_idx, 0].HasProp("_mol_fitness") else ""} '
+        #                       f'{mols_with_fitness[best_mol_idx, 1]}')
+        #     else:
+        #         population.best_mol = None
+        #         population.best_mol_idx = None
 
         new_replicas_populations.append(population)
         logging.warning(f'Iteration {n_iteration} '
@@ -1116,7 +1116,7 @@ def prepare_mutation(mol, parent_mol, protected_user_ids, tautomerization):
         mutated_res_dict = user_protected_atoms.assign_protected_ids_from_isotope(mutated_res_dict)
     return mutated_res_dict[parent_mol][0]
 
-
+@timed
 def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                        batch_size=10,
                        return_n_mol=1,  # max_size=None,
@@ -1146,6 +1146,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
     """
     rng = random.Random()
     rng.seed((os.getpid() << 16) ^ int(time.time() * 1000))
+    parent_smi = mol_to_mutate_withHs.GetProp('__smi')
 
     duplicate_smi_list = []
     mol_to_mutate_withHs = Chem.rdchem.Mol(mol_to_mutate_withHs)
@@ -1222,7 +1223,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
     except AssertionError as e:
         logging.exception(f'Atom contribution error. Not corresponded protected_ids_ele before and after neutralization: '
                           f'{protected_ids_ele} and {protected_ids_after_neutralization_ele} '
-                          f'for {mol_to_mutate_withHs.GetProp("__smi")} '
+                          f'for {parent_smi} '
                           f'{e}')
         return None, 0
 
@@ -1258,12 +1259,12 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                              # mw=(1, mw), rtb=(0, rtb), logp=(-100, logp), tpsa=(0, tpsa),
                              return_frag_smi_only=False,
                              **kwargs)
-    items = list(items)
-    rng.shuffle(items)
+    items = timed(list, 'transform items to list')(items)
+    timed(rng.shuffle(items), 'shuffle items')
     mol_gen = get_mols_from_replacements(mol_to_mutate_withHs_neutralized,
                                           radius=kwargs['radius'], replacements=items,
                                           return_mol=True)
-
+    s = time.time()
     for mutated_res in mol_gen:
         if mutated_res:
             mutated_mol = mutated_res[1]
@@ -1275,6 +1276,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
             if mutated_res[0] in smi_uniq_set:
                 duplicate_smi_list.append((mutated_res[0], mutated_mol))
                 continue
+            logging.debug(f'yield first mutated candidate for {parent_smi} in {round(time.time()-s,3)} s')
             yield mutated_res[0], mutated_mol
 
     kwargs['replace_cycles'] = True
@@ -1289,7 +1291,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                              return_frag_smi_only=False,
                              **kwargs)
     s = time.time()
-    items_cycle_true = list(items_cycle_true)
+    items_cycle_true = timed(list, 'transform cycles items to list')(items_cycle_true)
     seen = set(items)
     items_cycle_true_unique = []
     for replacement in items_cycle_true:
@@ -1303,6 +1305,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                                                   radius=kwargs['radius'],
                                                   replacements=items_cycle_true_unique,
                                                   return_mol=True)
+    s1 = time.time()
     for mutated_res in mol_gen1:
         if mutated_res:
             mutated_mol = mutated_res[1]
@@ -1314,10 +1317,12 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
             if mutated_res[0] in smi_uniq_set:
                 duplicate_smi_list.append((mutated_res[0], mutated_mol))
                 continue
+            logging.debug(f'yield first cycle=True mutated candidate for {parent_smi} in {round(time.time() - s1, 3)} s')
             yield mutated_res[0], mutated_mol
 
     # return duplicated mols if nothing else were found
     for (mutated_smi, mutated_mol) in duplicate_smi_list:
+        logging.debug(f'yield first duplicate mutated candidate for {parent_smi} in {round(time.time() - s, 3)} s')
         yield mutated_smi, mutated_mol
 
     return None
