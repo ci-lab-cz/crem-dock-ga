@@ -227,6 +227,9 @@ class GeneticAlgorithm(object):
         if self.pool is None or self.pool._state in (mp_pool.CLOSE, mp_pool.TERMINATE):
             logging.debug('reset pool')
             self.pool = create_pool(ncpu)
+        else:
+            logging.warning('Try to open a new pool while other pool is running.'
+                            ' The running pool will be reused, no new pool will be created.')
 
 
     def close_pool(self):
@@ -269,6 +272,7 @@ class GeneticAlgorithm(object):
             if len(mols) == 0:
                 return
 
+
             ncpu_per_complex = max(min(max(self.ncpu // len(mols), 1), self.ncpu), 5)
             # ncpu_per_complex = min(max(self.ncpu // len(mols), 1), self.ncpu)
             dock_in_parallel = max(self.ncpu // ncpu_per_complex, 1)
@@ -279,7 +283,10 @@ class GeneticAlgorithm(object):
 
             if not rescore_only:
                 config = database.parse_config(self.config)
-                config['ncpu'] = ncpu_per_complex + 4
+                if self.dock_program == 'vina-gpu':
+                    dock_in_parallel = 2   #gpu
+                else:
+                    config['ncpu'] = ncpu_per_complex + 4
 
                 try:
                     with tempfile.NamedTemporaryFile(suffix='tmp.yml',
@@ -307,12 +314,16 @@ class GeneticAlgorithm(object):
             else:
                 if self.dock_program == 'gnina':
                     rescore_mol_dock_func = get_atom_contribution.rescore_gnina
-                else:
+                elif self.dock_program == 'vina':
                     rescore_mol_dock_func = get_atom_contribution.rescore_vina
+                elif self.dock_program == 'qvina':
+                    rescore_mol_dock_func = get_atom_contribution.rescore_qvina
+                elif self.dock_program == 'vina-gpu':
+                    rescore_mol_dock_func = get_atom_contribution.rescore_vinagpu
 
                 n = 0
                 ctx = get_context("fork")
-                with ctx.Pool(self.ncpu) as p:
+                with ctx.Pool(min(len(mols), self.ncpu)) as p:
                     for mol_id, res in p.imap_unordered(
                             partial(rescore_mol_dock_func, config=self.config, ligand_pdbqt_string=False,
                                     ncpu_per_complex=ncpu_per_complex + 4),
@@ -326,13 +337,13 @@ class GeneticAlgorithm(object):
             molids = None if not smi_list else [i[0] for i in database.get_terms(conn=conn,
                                                                                  smi_list=smi_list, terms=['id'])]
 
-            self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+            # self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
 
             logging.debug(f'Iteration {self.n_iteration} Start  DB update, rmsd and plif calculation')
             database.update_db(conn,
                                mol_ids=molids,
-                               plif_ref=self.plif_list, plif_protein_fname=self.plif_protein_fname,
-                               pool=self.pool,
+                               plif_ref=self.plif_list,
+                               plif_protein_fname=self.plif_protein_fname,
                                ncpu=self.ncpu)
             logging.debug(f'Iteration {self.n_iteration} DB was updated, rmsd and plif were calculted')
 
@@ -649,6 +660,7 @@ class GeneticAlgorithm(object):
                 # threshold_operator = '>'
                 new_mols.extend(database.get_mols_from_db(conn=conn,
                                                           id_list=uniq_smi_list, id_term='smi',
+                                                          add_sql=f'AND docking_score IS NOT NULL'
                                                           # add_sql=f'AND (mol_fitness IS NULL OR mol_fitness {threshold_operator} 1e-08)'
                                                           ))
                 logging.debug(f'Length: {len(new_mols)} '
@@ -977,15 +989,15 @@ class GeneticAlgorithm(object):
 
         if self.calc_contrib:
             s = time.time()
-            self.close_pool()
+            # self.close_pool()
             timed(get_atom_contribution.calculate_and_add_to_db_atom_contribution)(db_fname=self.out_dbname,
                                                                             population_replicas=self.current_replicas_populations,
                                                                             ncpu=self.ncpu, config=self.config,
                                                                             plif_protein_fname=self.plif_protein_fname,
-                                                                            # pool=self.pool,
+                                                                            pool=self.pool,
                                                                             dock_scoring=self.dock_scoring)
             logging.debug(f'Finish atom contrib calculation for Iteration {self.n_iteration} in {round(time.time() - s, 3)} s')
-            self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+            # self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
             timed(self.assign_atom_contribution())
 
         self.calculate_chromosome_fitness()
@@ -1013,15 +1025,15 @@ class GeneticAlgorithm(object):
         if self.calc_contrib:
             logging.debug(f'Start calculation of atom contribution for Iteration {self.n_iteration} ')
             s = time.time()
-            self.close_pool()
+            # self.close_pool()
             get_atom_contribution.calculate_and_add_to_db_atom_contribution(db_fname=self.out_dbname,
                                                                             population_replicas=self.current_replicas_populations,
                                                                             ncpu=self.ncpu, config=self.config,
                                                                             plif_protein_fname=self.plif_protein_fname,
-                                                                            # pool=self.pool,
+                                                                            pool=self.pool,
                                                                             dock_scoring=self.dock_scoring)
             logging.debug(f'End calculation of atom contribution for Iteration {self.n_iteration} in {round(time.time()-s, 3)} s')
-            self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+            # self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
             logging.debug(f'Start assignation of atom contribution for Iteration {self.n_iteration} ')
             s = time.time()
             self.assign_atom_contribution()
@@ -1046,7 +1058,6 @@ class GeneticAlgorithm(object):
 
     def restore_population_from_db(self):
         # to check/continue interrupted docking
-        self.open_pool(ncpu=self.ncpu)
         try:
             self.make_docking()
 
@@ -1072,18 +1083,20 @@ class GeneticAlgorithm(object):
             self.calculate_chromosome_fitness()
             self.calculate_and_log_population_fitness()
 
+            self.open_pool(ncpu=min(self.population_size, self.ncpu))
             if self.calc_contrib:
-                self.close_pool()
+                # self.close_pool()
                 timed(get_atom_contribution.calculate_and_add_to_db_atom_contribution)(db_fname=self.out_dbname,
                                                                                 population_replicas=self.current_replicas_populations,
                                                                                 ncpu=self.ncpu, config=self.config,
                                                                                 plif_protein_fname=self.plif_protein_fname,
-                                                                                # pool=self.pool,
+                                                                                pool=self.pool,
                                                                                 dock_scoring=self.dock_scoring)
-                self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+                # self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
                 timed(self.assign_atom_contribution())
         finally:
-            self.close_pool()
+            pass
+            # self.close_pool()
             # if self.pool._state not in (mp_pool.CLOSE, mp_pool.TERMINATE):
             #     self.pool.close()
             #     self.pool.join()
@@ -1175,7 +1188,7 @@ class GeneticAlgorithm(object):
                 # _POOL = None
 
     def __update_not_docked_mols(self, conn):
-        # TODO save population and chromosome position? not randomly search but by coordinates in chormosome
+        # TODO save population and chromosome position? not randomly search but by coordinates in chromosome
         cur = conn.cursor()
         smi_failed_docking = list(chain.from_iterable(cur.execute(
             f"SELECT smi FROM mols WHERE iteration = {self.n_iteration} AND docking_score IS NULL")))
@@ -1189,7 +1202,11 @@ class GeneticAlgorithm(object):
                     if chromosome.GetProp('__smi') in smi_failed_docking:
                         random_dupl_mol_idx = idx
                         while random_dupl_mol_idx == idx:
-                            random_dupl_mol_idx = self.random_object.randrange(len(population.chromosomes))
+                            random_idx = self.random_object.randrange(len(population.chromosomes))
+                            if population.chromosomes[random_dupl_mol_idx].GetProp('__smi') not in smi_failed_docking:
+                                random_dupl_mol_idx = random_idx
+
+
                         population.chromosomes[idx] = Chem.Mol(population.chromosomes[random_dupl_mol_idx])
         cur.close()
 

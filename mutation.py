@@ -1259,25 +1259,39 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                              # mw=(1, mw), rtb=(0, rtb), logp=(-100, logp), tpsa=(0, tpsa),
                              return_frag_smi_only=False,
                              **kwargs)
-    items = timed(list, 'transform items to list')(items)
-    timed(rng.shuffle(items), 'shuffle items')
+    # items = timed(list, 'transform items to list')(items)
+    # timed(rng.shuffle(items), 'shuffle items')
     mol_gen = get_mols_from_replacements(mol_to_mutate_withHs_neutralized,
                                           radius=kwargs['radius'], replacements=items,
                                           return_mol=True)
     s = time.time()
     for mutated_res in mol_gen:
         if mutated_res:
+            if mutated_res[0] in smi_uniq_set:
+                duplicate_smi_list.append((mutated_res[0], mutated_res[1]))
+                continue
+
             mutated_mol = mutated_res[1]
             if max_mw or max_rtb or max_logp or max_tpsa:  # and all([i in physchem_range_dict.keys() for i in ['max_mw_plus_range', 'max_rtb_plus_range', 'max_logp_plus_range', 'max_tpsa_plus_range']]):
                 mol_mw, mol_rtb, mol_logp, mol_tpsa = database.calc_properties_for_filter(mutated_mol)
                 if ((mol_mw and mol_mw > max_mw) or (mol_rtb and mol_rtb > max_rtb)
                         or (mol_logp and mol_logp > max_logp) or (mol_tpsa and mol_tpsa > max_tpsa)):
                     continue
-            if mutated_res[0] in smi_uniq_set:
-                duplicate_smi_list.append((mutated_res[0], mutated_mol))
-                continue
+
             logging.debug(f'yield first mutated candidate for {parent_smi} in {round(time.time()-s,3)} s')
             yield mutated_res[0], mutated_mol
+
+    items = get_replacements(mol1=mol_to_mutate_withHs_neutralized,
+                             protected_ids_1=protected_ids_after_neutralization,
+                             # max_size=max_size,
+                             db_name=fragment_db,
+                             symmetry_fixes=False,
+                             sample_func=sample_func,
+                             # TODO check if mutation need limitation
+                             # mw=(1, mw), rtb=(0, rtb), logp=(-100, logp), tpsa=(0, tpsa),
+                             return_frag_smi_only=False,
+                             **kwargs)
+    items = timed(list, 'transform items to list')(items)
 
     kwargs['replace_cycles'] = True
     items_cycle_true = get_replacements(mol_to_mutate_withHs_neutralized,
@@ -1308,15 +1322,16 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
     s1 = time.time()
     for mutated_res in mol_gen1:
         if mutated_res:
+            if mutated_res[0] in smi_uniq_set:
+                duplicate_smi_list.append((mutated_res[0], mutated_res[1]))
+                continue
+
             mutated_mol = mutated_res[1]
             if max_mw or max_rtb or max_logp or max_tpsa:  # and all([i in physchem_range_dict.keys() for i in ['max_mw_plus_range', 'max_rtb_plus_range', 'max_logp_plus_range', 'max_tpsa_plus_range']]):
                 mol_mw, mol_rtb, mol_logp, mol_tpsa = database.calc_properties_for_filter(mutated_mol)
                 if ((mol_mw and mol_mw > max_mw) or (mol_rtb and mol_rtb > max_rtb)
                         or (mol_logp and mol_logp > max_logp) or (mol_tpsa and mol_tpsa > max_tpsa)):
                     continue
-            if mutated_res[0] in smi_uniq_set:
-                duplicate_smi_list.append((mutated_res[0], mutated_mol))
-                continue
             logging.debug(f'yield first cycle=True mutated candidate for {parent_smi} in {round(time.time() - s1, 3)} s')
             yield mutated_res[0], mutated_mol
 

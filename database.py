@@ -247,7 +247,7 @@ def calculate_rmsd(mol, parent_mol):
     return rms, mol_id
 
 
-def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1, pool=None):
+def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1):
     """
     Post-process all docked molecules from an individual iteration.
     Calculate rmsd of a molecule to a parent mol. Insert rmsd in output db.
@@ -279,36 +279,25 @@ def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1
     parent_mols = {m.GetProp('_Name'): m for m in parent_mols}
 
     rmsd_values = []
+    plif_sim_list = []
+
     logging.debug('start rmsd calculation')
     s = time.time()
     # with Pool(min(len(mols), ncpu*3)) as pool:
     #     logging.debug(f'rmsd init pool: {round(time.time()-s, 3)} s')
-    for rms_res in pool.imap_unordered(_calculate_rmsd,
-                             [(m, parent_mols.get(parent_ids.get(m.GetProp('_Name'), None), None)) for m in mols],
-                             #chunksize=1
-                             ):
-        if rms_res:
-            rmsd_values.append(rms_res)
-    logging.debug('end rmsd calculation')
+    with Pool(min(len(mols), ncpu)) as p:
+        for rms_res in p.imap_unordered(_calculate_rmsd,
+                                 [(m, parent_mols.get(parent_ids.get(m.GetProp('_Name'), None), None)) for m in mols],
+                                 #chunksize=1
+                                 ):
+            if rms_res:
+                rmsd_values.append(rms_res)
+        logging.debug('end rmsd calculation')
 
-    pool.close()
-    pool.join()
-    pool = None
-
-    cur.executemany("""UPDATE mols
-                       SET 
-                           rmsd = ? 
-                       WHERE
-                           id = ?
-                        """, rmsd_values)
-
-    conn.commit()
-
-    # update plif
-    if plif_ref is not None:
-        plif_sim_list = []
-        logging.debug('start prolif calculation')
-        with Pool(ncpu) as p:
+        # update plif
+        if plif_ref is not None:
+            logging.debug('start prolif calculation')
+            # with Pool(ncpu) as p:
             try:
                 ref_df = pd.DataFrame(data={item: True for item in plif_ref}, index=['reference'])
                 for mol_id, sim in p.imap_unordered(partial(plif.plif_similarity,
@@ -317,8 +306,19 @@ def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1
                     plif_sim_list.append((sim, mol_id))
             finally:
                 pass
-        logging.debug('end prolif calculation')
+            logging.debug('end prolif calculation')
 
+    if len(rmsd_values) > 0:
+        cur.executemany("""UPDATE mols
+                           SET 
+                               rmsd = ? 
+                           WHERE
+                               id = ?
+                            """, rmsd_values)
+
+        conn.commit()
+
+    if len(plif_sim_list) > 0:
         cur.executemany(f"""UPDATE mols
                            SET 
                                plif_sim = ? 
