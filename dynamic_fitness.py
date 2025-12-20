@@ -1,6 +1,5 @@
 import time
 from itertools import chain
-from multiprocessing import Pool
 from functools import partial
 import numpy as np
 
@@ -8,6 +7,9 @@ import database
 import logging
 import sqlite3
 from collections import defaultdict
+
+import decimal #import Decimal, ROUND_FLOOR, getcontext
+decimal.getcontext().prec = 28
 
 def add_fitness_term(mol_fitness, n, value_scaled_new):
     return (mol_fitness**n * value_scaled_new)**(1 / (n + 1))
@@ -187,8 +189,43 @@ def calculate_full_fitness(parents_and_children_list, n_mol_fitness_terms, scori
 
     return np.array(res)
 
-def scale_plif(x, threshold, k=3):
-    return (x - threshold) / k + (threshold - 0)
+# def scale_plif(x, threshold, k=3):
+#     return (x - threshold) / k + (threshold - 0)
+def scale_plif_sim(x, plif_map):
+    """
+    :param x: plif_sim - [0-1]
+    :param plif_map:
+    :return:
+    """
+    scaled_value = 1e-08
+    # for i in plif_map.keys():
+    #     if x >= i:
+    #         scaled_value = plif_map[i]
+    # return scaled_value
+    if plif_map is None:
+        return x #[0-1]
+    else:
+        for i in plif_map.keys():
+            if x >= i:
+                scaled_value = plif_map[i]
+    return max(scaled_value, 1e-08)
+    # return plif_map.get(x, 1e-08)
+
+
+
+def get_plif_map(plif_contact_map_values, plif_list):
+    if plif_contact_map_values is None:
+        # plif_map = {round(i/max_plif, 3)-0.05: round(i/max_plif, 3) for i in range(max_plif)}
+        return None
+    else:
+        max_plif = len(plif_list)
+        plif_map = {float(
+            decimal.Decimal(i / max_plif).quantize(decimal.Decimal('0.0'), rounding=decimal.ROUND_FLOOR)): scaled_value
+                    for i, scaled_value in enumerate(plif_contact_map_values, 0)}
+        # plif_map = {float(decimal.Decimal(i/max_plif).quantize(decimal.Decimal('0.0'), rounding=decimal.ROUND_FLOOR)): scaled_value for (i, scaled_value) in plif_contact_map_values.items()}
+        logging.warning(f'plif map: {plif_map}')
+        return plif_map
+
 
 def get_sigmoid_param_dict(db_fname, terms, terms_maximize, terms_minimize,
                            cutoff_dict):

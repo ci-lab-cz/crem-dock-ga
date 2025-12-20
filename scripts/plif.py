@@ -79,7 +79,7 @@ def plif_similarity(mol, plif_protein_fname, plif_ref_df):
     fp.run_from_iterable([plf.Molecule.from_rdkit(mol)], plf_prot, n_jobs=1)  # danger, hope it will always keep the order of molecules
     df = fp.to_dataframe()
     df.columns = [''.join(item.strip().lower() for item in items[1:]) for items in df.columns]
-    df = pd.concat([plif_ref_df, df]).fillna(False)
+    df = pd.concat([plif_ref_df, df], ignore_index=True).fillna(False).infer_objects(copy=False)
     b = plf.to_bitvectors(df)
     sim = DataStructs.TverskySimilarity(b[0], b[1], 1, 0)
     return mol.GetProp('_Name'), round(sim, 3)

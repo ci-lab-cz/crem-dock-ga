@@ -55,7 +55,7 @@ class GeneticAlgorithm(object):
                  max_mw=450, max_rmsd=None, max_rtb=4, max_logp=6, max_tpsa=120,
                  dask_client=None, population_replicas=1, generations=10,
                  mutation_rate=0.7, elitism=True, maximise_fitness=True, population_size=10,
-                 protonation=None, plif_list=None, protein_h=None, plif_cutoff=1, prefix=None, dock_program='vina',
+                 protonation=None, plif_list=None, protein_h=None, plif_cutoff=1, plif_sim_map=None, prefix=None, dock_program='vina',
                  ncpu=1, return_duplicates=True, max_lifetime=10, gen_mode='parallel',
                  norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplicate',
                  no_contrib=False, verbose=False, seed=None):
@@ -200,7 +200,11 @@ class GeneticAlgorithm(object):
         if max_rmsd:
             self.terms.append('rmsd')
 
-        self.cutoff_dict = {'plif_sim': plif_cutoff, 'rmsd': max_rmsd}
+        # self.cutoff_dict = {'plif_sim': plif_cutoff, 'rmsd': max_rmsd}
+        self.cutoff_dict = {'rmsd': max_rmsd}
+        # self.plif_map = plif_contact_map_values
+        self.plif_map = dynamic_fitness.get_plif_map(plif_contact_map_values=plif_sim_map,
+                                                     plif_list=self.plif_list)
 
         logging.info(f'Fitness terms: {self.terms}')
 
@@ -363,6 +367,7 @@ class GeneticAlgorithm(object):
             dynamic_fitness.calc_and_save_mol_fitness(db_fname=self.out_dbname,
                                                       sigmoid_param_dict=self.sigmoid_param_dict,
                                                       terms=self.terms, cutoff_dict=self.cutoff_dict,
+                                                      plif_map=self.plif_map,
                                                       fitness_chromosome_function=self.fitness_chromosome_function,
                                                       terms_to_minimize=self.terms_to_minimize,
                                                       terms_to_maximize=self.terms_to_maximize,
@@ -1300,7 +1305,8 @@ def logistic_func(x, k, midpoint):
 #     return params[0]
 
 
-def fitness_gene(terms, sigmoid_param_dict, terms_to_minimize, terms_to_maximize, cutoff_dict):
+def fitness_gene(terms, sigmoid_param_dict, terms_to_minimize,
+                 terms_to_maximize, cutoff_dict, plif_map):
     """
     fitness value for each gene
     :param cutoff_dict:
@@ -1378,7 +1384,8 @@ def fitness_gene(terms, sigmoid_param_dict, terms_to_minimize, terms_to_maximize
         #                 sign=sigmoid_param_dict['docking_score']['sign']),  0.0000001)
         # else:
         if term_key == 'plif_sim':
-            value_scaled = dynamic_fitness.scale_plif(x=value, threshold=cutoff_dict[term_key], k=3)
+            value_scaled = dynamic_fitness.scale_plif_sim(x=value, plif_map=plif_map)
+            # value_scaled = dynamic_fitness.scale_plif(x=value, plif_map=plif_map, k=3)
         else:
             value_scaled = max(logistic_func(value,
                                              k=sigmoid_param_dict[term_key]['curve_rate'],
@@ -1535,7 +1542,10 @@ def main():
     parser3.add_argument('--plif_cutoff', metavar='NUMERIC', default=1, required=False,
                          type=arg_types.similarity_value_type,
                          help='cutoff of Tversky similarity, value between 0 and 1.')
-
+    parser3.add_argument('--plif_map', metavar='scaled values for each plif similarity value'
+                                               '0 contacts, 1 contact ... any Nth contacts',
+                         default=None, required=False, type=float,
+                         nargs='*', help='Example: 0 0.5 0.9 1')
     parser4 = parser.add_argument_group('Easydock parameters')
     parser4.add_argument('--no_tautomerization', action='store_true', default=False,
                          help='disable tautomerization of molecules during protonation (applicable to chemaxon only).')
@@ -1605,6 +1615,9 @@ def main():
     if args.protein_h is None or not os.path.isfile(args.protein_h):
         raise FileNotFoundError('PLIF pattern was specified but the protein file is missing or was not supplied. '
                                 'Calculation was aborted.')
+    if args.plif is not None and args.plif_map is not None:
+        assert len(args.plif)+1 == len(args.plif_map), ('PLIF pattern was specified and specific plif scale map was provided but the number of scaled values '
+                                                          f'is less then number of possible plifs similarities values: {len(args.plif)+1}')
 
     if args.hostfile is not None:
         from dask.distributed import Client
@@ -1648,6 +1661,7 @@ def main():
                          protonation=args.protonation,
                          dask_client=dask_client,
                          plif_list=args.plif,
+                         plif_sim_map=args.plif_map,
                          protein_h=args.protein_h,
                          plif_cutoff=args.plif_cutoff,
                          dock_program=args.program,
