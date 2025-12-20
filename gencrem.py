@@ -33,6 +33,10 @@ from auxiliary import init_worker, timed
 import warnings
 warnings.filterwarnings("ignore", category=UserWarning)
 warnings.filterwarnings("ignore", category=DeprecationWarning)
+warnings.filterwarnings("ignore", message=".*DEPRECATION WARNING: please use GetValence.*")
+
+RDLogger.DisableLog('rdApp.*')
+RDLogger.DisableLog('rdApp.warning')   # hides all RDKit warnings
 
 import multiprocessing.pool as mp_pool
 
