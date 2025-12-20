@@ -21,6 +21,9 @@ from scripts import plif
 from user_protected_atoms import get_canon_for_atom_idx, get_protected_canon_ids
 # import multiprocessing, logging; multiprocessing.log_to_stderr(logging.DEBUG)
 from auxiliary import timed
+from rdkit import RDLogger
+RDLogger.DisableLog('rdApp.*')
+
 
 def create_db(fname, args, args_to_save):
     """
