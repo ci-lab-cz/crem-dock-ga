@@ -1560,7 +1560,7 @@ def main():
     parser4.add_argument('--no_redock', action='store_true', default=False,
                          help='Do not run redocking for input sdf conformation. Use input conformation')
     parser4.add_argument('--protonation', default=None, required=False,
-                         choices=['chemaxon', 'pkasolver', 'molgpka'],
+                         # choices=['chemaxon', 'pkasolver', 'molgpka'],
                          help='choose a protonation program supported by EasyDock.')
     parser4.add_argument('--protein_h', metavar='protein.pdb', required=False, type=filepath_type,
                          help='PDB file with the same protein as for docking, but it should have all hydrogens explicit.'
