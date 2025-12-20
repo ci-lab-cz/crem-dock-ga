@@ -639,6 +639,18 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
             if len(mols_with_fitness) < population_size:
                 diff = population_size - len(mols_with_fitness)
                 logging.debug(f'Not enough unique candidates. Add random duplicate mols: {diff} to population')
+                if len(mols_with_fitness) == 0: # no mols were selected
+                    logging.warning('Lost all molecules, no child molecule was generated. '
+                                    'Revert population to init molecules')
+                    initial_mols = [Chem.Mol(i) for i in random_object.choice(initial_mols_list,
+                                    size=min(population_size, len(initial_mols_list)),
+                                                                              replace=False)]
+                    # choose random from db or parents or previous population?
+                    mols_with_fitness = dynamic_fitness.calculate_full_fitness(
+                        parents_and_children_list=initial_mols,
+                        n_mol_fitness_terms=n_mol_fitness_terms,
+                        scoring=scoring, pool=pool, norm_func=norm_func)
+
                 dupl_rand_mols_with_fitness = list(random_object.choice(mols_with_fitness, size=diff, replace=True))
 
                 mols_with_fitness = np.concatenate(
@@ -1163,7 +1175,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
     #     kwargs.pop('max_size')
 
     if 'max_inc' not in kwargs or kwargs['max_inc'] is None:
-        # logging.debug('Set CReM max_inc dynamicly based on mol_to_mutate_withHs properties')
+        # logging.debug('Set CReM max_inc dynamically based on mol_to_mutate_withHs properties')
         max_inc = __get_optim_max_inc(mol_to_mutate_withHs, max_mw=max_mw)
         kwargs['max_inc'] = max_inc
 
