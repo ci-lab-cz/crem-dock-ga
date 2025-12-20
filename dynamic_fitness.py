@@ -246,7 +246,9 @@ def get_sigmoid_param_dict(db_fname, terms, terms_maximize, terms_minimize,
             continue
 
         if term == 'rmsd':
-            midpoint = cutoff_dict['rmsd']+0.2
+            # midpoint = cutoff_dict['rmsd']+0.2
+            # midpoint = cutoff_dict['rmsd']-1
+            midpoint = 2.8
         else:
             with sqlite3.connect(db_fname) as conn:
                 min_values, max_values = database.get_min_max_terms(conn, terms)
@@ -269,7 +271,8 @@ def get_sigmoid_param_dict(db_fname, terms, terms_maximize, terms_minimize,
             dynamic_sigmoid_param_dict[term]['curve_rate'] = 5 #5
         if term == 'rmsd':
             # sigmoid_param_dict['curve_rate'][term] = -10000
-            dynamic_sigmoid_param_dict[term]['curve_rate'] = -10
+            # dynamic_sigmoid_param_dict[term]['curve_rate'] = -10
+            dynamic_sigmoid_param_dict[term]['curve_rate'] = -3
         # if term == 'plif_sim':
         #     sigmoid_param_dict[term]['curve_rate'] = 2
 
@@ -278,7 +281,7 @@ def get_sigmoid_param_dict(db_fname, terms, terms_maximize, terms_minimize,
 
 
 def _return_fitness_gene_function_with_molids(terms, fitness_function,
-                                              sigmoid_param_dict,
+                                              sigmoid_param_dict, plif_map,
                                               terms_to_minimize, terms_to_maximize,
                                               cutoff_dict):
     """
@@ -292,12 +295,13 @@ def _return_fitness_gene_function_with_molids(terms, fitness_function,
     mol_name = terms[0]
     fitness = fitness_function(terms=terms[1], cutoff_dict=cutoff_dict, sigmoid_param_dict=sigmoid_param_dict,
                                terms_to_minimize=terms_to_minimize,
-                               terms_to_maximize=terms_to_maximize)#, 1e-08)
+                               terms_to_maximize=terms_to_maximize,
+                               plif_map=plif_map)#, 1e-08)
     return mol_name, fitness
 
 
 def calc_and_save_mol_fitness(db_fname, sigmoid_param_dict,
-                              terms, cutoff_dict,
+                              terms, cutoff_dict, plif_map,
                               fitness_chromosome_function,
                               terms_to_minimize, terms_to_maximize,
                               pool, molids=None):
@@ -333,7 +337,7 @@ def calc_and_save_mol_fitness(db_fname, sigmoid_param_dict,
                                                           sigmoid_param_dict=sigmoid_param_dict,
                                                           terms_to_minimize=terms_to_minimize,
                                                           terms_to_maximize=terms_to_maximize,
-                                                          cutoff_dict=cutoff_dict),
+                                                          cutoff_dict=cutoff_dict, plif_map=plif_map),
                                                   mols_terms.items()):
         gene_fitness_list.append((gene_fitness, mol_id))
 
