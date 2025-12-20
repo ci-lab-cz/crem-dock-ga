@@ -264,6 +264,10 @@ class GeneticAlgorithm(object):
                 add_sql = ' AND iteration=(SELECT MAX(iteration) from mols)'
 
             if self.protonation:
+                warnings.filterwarnings("ignore", message=".*DEPRECATION WARNING: please use GetValence.*")
+                RDLogger.DisableLog('rdApp.*')
+                RDLogger.DisableLog('rdApp.warning')  # hides all RDKit warnings
+
                 s = time.time()
                 logging.debug(f'Iteration {self.n_iteration} start protonation')
                 eadb.add_protonation(db_fname=self.out_dbname, program=self.protonation, tautomerize=False,
