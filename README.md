@@ -12,6 +12,12 @@
 
 ## Installation
 ```
+conda env create --file environment.yaml
+conda activate gencrem
+
+```
+
+```
 pip install git+https://github.com/drrdom/crem.git
 pip install git+https://github.com/ci-lab-cz/easydock.git
 
