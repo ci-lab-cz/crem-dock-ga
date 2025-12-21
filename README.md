@@ -1,13 +1,13 @@
 # GenCReM: molecule optimization, scaffold decoration, de novo generation
 
 ## Features
-- Based on genetic algorithm (GA)
-- Use CReM[1] engine to generate feasible and synthetically accessible molecules
-- Easy to specify physicochemical properties limitations of generated molecules
-- Optimize docking score, number of protein-ligand interactions and rmsd
+- Based on a genetic algorithm (GA)
+- Uses CReM[1] engine to generate feasible and synthetically accessible molecules
+- Easy to specify physicochemical property limits for generated molecules
+- Optimizes docking score and/or number of protein-ligand interactions, and/or RMSD
 - Indirect control of synthetic accessibility by CReM parameters  
 
-## Dependency
+## Dependencies
 * **Python (>=3.11)**
 
 ## Installation
@@ -17,12 +17,12 @@ pip install git+https://github.com/ci-lab-cz/easydock.git
 
 git clone https://github.com/ci-lab-cz/crem-dock-ga.git
 ```
-For protonation usage install required packages (MolGPKA, UNI-PKA, etc) from [easydock installation page](https://github.com/ci-lab-cz/easydock)
+For protonation, install required packages (MolGPKA, UNI-PKA, etc.) from the [easydock installation page](https://github.com/ci-lab-cz/easydock).
 
 ## Usage
 
 > [!NOTE]
-Fragment databases are required for crem generator and can be found [here](https://qsar4u.com/pages/crem.php)
+Fragment databases are required for the CReM generator and can be found [here](https://qsar4u.com/pages/crem.php).
 
 ```
 python gencrem.py -h
@@ -124,13 +124,11 @@ Easydock parameters:
                         coordinates of a binding site gnina.yml (default: None)
 ```
 
-## Advanced features
-
-#### Example
+## Quick Start
 ```
 gencrem.py -i example/2btr_A_ligand_protected_atoms.sdf -o output.db \
   -d chembl33_f5.db --protein_h example/2btr_A_H.pdb \
-  --config example/config_easydock_gnina.yml \
+  --config example/config_easydock_gnina.yaml \
   --population_size 10 --max_size 10 \
   --seed 1024  --mutation_rate 1 \
   --n_iteration 100 --no_tautomerization \
@@ -143,24 +141,26 @@ gencrem.py -i example/2btr_A_ligand_protected_atoms.sdf -o output.db \
    
 ```
 
-### Protein-ligand interaction fingerprints (ProLIF) generations
-To force gencrem to preserve important contacts use additional arguments: 
+## Advanced Features
+
+### Protein-ligand interaction fingerprints (ProLIF) generation
+To force GenCReM to preserve important contacts, use additional arguments:
 ```
 --plif leu83.a.hbdonor leu83.a.hbacceptor --plif_cutoff 0.5 --plif_map 0 0.5 0.9
 ```
 
 ### Preserve substructure/scaffold of the input molecule from changing
 > [!NOTE] 
-- Input SDF should not contain hydrogens or hydrogens should be listed after heavy atoms, otherwise protected ids can be broken and will not be correctly transferred to child molecules.
-- List atom's indexes to protect as a `protected_user_ids` property in sdf file for each molecule (see `example/2btr_A_ligand_protected_atoms.sdf`)
-- Indexes of preserved atoms should start from 1
-- Example of sdf molecule's property:
+- Input SDF should not contain hydrogens, or hydrogens should be listed after heavy atoms; otherwise protected IDs can be broken and will not be correctly transferred to child molecules.
+- List atom indices to protect as a `protected_user_ids` property in the SDF file for each molecule (see `example/2btr_A_ligand_protected_atoms.sdf`).
+- Indices of preserved atoms should start from 1.
+- Example SDF molecule property:
 ```
 <protected_user_ids>
 3,4,5,6,7,8,19
 ```
 
-### Preliminary stop if for the past 5th iteration cannot find new molecules
+### Early stop when no new molecules are found for five iterations
 ```
 --stop_if_converged - to use preliminary stop mode
 ```
@@ -170,12 +170,12 @@ To force gencrem to preserve important contacts use additional arguments:
 ```
 --convergence_method duplication/improvement (default: duplication)
 Methods:
-duplication - stop if for the 5 last iterations the duplicates rate in the population higher than --convergence_rate argument value.
-improvement - stop if for the last 5 iterations no improvment of docking score were shown.
+duplication - stop if for the last 5 iterations the duplicates rate in the population is higher than the --convergence_rate argument value.
+improvement - stop if for the last 5 iterations no improvement of docking score was shown.
 ```
 
 ### Maximum lifetime of a molecule
-Reset molecule to random initial seed molecule if the molecule couldn't improve for `--max_lifetime` iteration in a row.  
+Reset a molecule to a random initial seed molecule if it couldn't improve for `--max_lifetime` iterations in a row.  
 
 ## References
-1) Polishchuk, P.,CReM: Chemically reasonable mutations framework for structure generation, Journal of Cheminformatics, 2020, 12, 1, 1-18.
+1) Polishchuk, P., CReM: Chemically reasonable mutations framework for structure generation, Journal of Cheminformatics, 2020, 12, 1, 1-18.
