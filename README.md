@@ -13,6 +13,7 @@
 - [References](#references)
 
 ## Features
+- Molecule optimization, scaffold decoration, de novo generation tasks
 - Based on a genetic algorithm (GA)
 - Uses the CReM[1] engine to generate feasible, synthetically accessible molecules
 - Makes it easy to specify physicochemical property limits for generated molecules
