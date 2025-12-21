@@ -1,0 +1,11 @@
+script_file: gnina
+protein: 2btr_A.pdbqt
+protein_setup: config_box.txt
+exhaustiveness: 16
+seed: 1024
+n_poses: 1
+ncpu: 10
+scoring: default
+cnn_scoring: rescore
+cnn: crossdock_default2018
+addH: False
