@@ -5,6 +5,7 @@ import tempfile
 from collections import defaultdict
 
 import numpy as np
+from rdkit import DataStructs
 from rdkit import Chem
 from rdkit.Chem import AllChem
 from rdkit.Chem.EnumerateStereoisomers import StereoEnumerationOptions, EnumerateStereoisomers
