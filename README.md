@@ -19,8 +19,7 @@
 - Makes it easy to specify physicochemical property limits for generated molecules
 - Optimizes docking score, number of protein-ligand interactions, and RMSD
 - Indirectly controls synthetic accessibility via CReM parameters  
-- Explores chemical space guided by explainable docking preserving well-fitted 3D fragments while modifying suboptimal atoms, allowing the algorithm to converge faster than regular procedure
-
+- Explores chemical space via an explainable docking workflow that preserves well-fitted 3D fragments while editing suboptimal atoms
 
 ## Installation
 
