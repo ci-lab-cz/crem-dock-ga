@@ -155,7 +155,7 @@ To force GenCReM to preserve important contacts, use additional arguments:
 --plif leu83.a.hbdonor leu83.a.hbacceptor --plif_cutoff 0.5 --plif_map 0 0.5 0.9
 ```
 
-### Preserve substructure/scaffold of the input molecule from changing
+### Preserve the substructure/scaffold of the input molecule
 > [!NOTE] 
 - Input SDF should not contain hydrogens, or hydrogens should be listed after heavy atoms; otherwise protected IDs can be broken and will not be correctly transferred to child molecules.
 - List atom indices to protect as a `protected_user_ids` property in the SDF file for each molecule (see `example/2btr_A_ligand_protected_atoms.sdf`).
@@ -166,7 +166,7 @@ To force GenCReM to preserve important contacts, use additional arguments:
 3,4,5,6,7,8,19
 ```
 
-### Early stop when no new molecules are found for five iterations
+### Early stop when no new molecules are found for the last N iterations (5 by default), which means the algorithm has already explored local space and cannot find more new solutions
 ```
 --stop_if_converged - to use preliminary stop mode
 ```
@@ -176,8 +176,11 @@ To force GenCReM to preserve important contacts, use additional arguments:
 ```
 --convergence_method duplication/improvement (default: duplication)
 Methods:
-duplication - stop if for the last 5 iterations the duplicates rate in the population is higher than the --convergence_rate argument value.
-improvement - stop if for the last 5 iterations no improvement of docking score was shown.
+duplication - stop if for the last --n_iter_converged iterations the duplicate rate in the population is higher than the --convergence_rate argument value.
+improvement - stop if for the last --n_iter_converged iterations no improvement of docking score was shown.
+```
+```
+--n_iter_converged 5 - stop if for the last 5 iterations convergence is reached
 ```
 
 ### Maximum lifetime of a molecule

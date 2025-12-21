@@ -62,7 +62,7 @@ class GeneticAlgorithm(object):
                  protonation=None, plif_list=None, protein_h=None, plif_cutoff=1, plif_sim_map=None, prefix=None, dock_program='vina',
                  ncpu=1, return_duplicates=True, max_lifetime=10, gen_mode='parallel',
                  norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplicate',
-                 no_contrib=False, verbose=False, seed=None):
+                 n_iter_converged=5, no_contrib=False, verbose=False, seed=None):
         """Instantiate the Genetic Algorithm.
         :type dock_program: gnina or vina
         :param  source_fname: SMILES or SDF with 3D coordinates
@@ -96,6 +96,7 @@ class GeneticAlgorithm(object):
         self.stop_if_converged = stop_if_converged
         self.convergence_rate = convergence_rate
         self.convergence_method = convergence_method
+        self.n_iter_converged = n_iter_converged
         self.duplication_mol_rate_iter_count = 0
         self.current_duplication_mol_iter_rate = None
         self.best_dock_score = None
@@ -1180,7 +1181,7 @@ class GeneticAlgorithm(object):
                 self.create_next_generation(**kwargs)
                 logging.info(f'Iteration {self.n_iteration} has been completed in {round(time.time() - s, 1)} s')
                 if self.stop_if_converged and (
-                        (self.convergence_method == 'duplication' and self.duplication_mol_rate_iter_count >= 5)
+                        (self.convergence_method == 'duplication' and self.duplication_mol_rate_iter_count >= self.n_iter_converged)
                         or (self.convergence_method == 'improvement' and self.duplication_mol_rate_iter_count >= 10)):
                     logging.warning('Run has converged. The stop_if_converged argument is used and '
                                     f'the convergence rate condition has exceed {self.duplication_mol_rate_iter_count} iterations. '
@@ -1510,13 +1511,18 @@ def main():
                          help='GenCrem fitness normalization function')
     parser2.add_argument('--stop_if_converged', action='store_true', default=False,
                          help='Stop run when rate of duplicated mols >= 0.85 (this value can be changed via )'
-                              'for the last 5 iterations, '
+                              'for the last --n_iter_converged iterations, '
+                              'which mean that algorithm already explored local space '
+                              'and cannot find more new solutions')
+    parser2.add_argument('--n_iter_converged', default=5, type=int,
+                         help='Stop run when rate of duplicated mols >= convergence_rate'
+                              'for the last N  iterations, '
                               'which mean that algorithm already explored local space '
                               'and cannot find more new solutions')
     parser2.add_argument('--convergence_rate', default=0.85, type=float,
                          help='Stop run if --stop_if_converged argument is used '
                               'and rate of duplicated molecules >= --convergence_rate value '
-                              'for the 5 last iterations')
+                              'for the --n_iter_converged last iterations')
     parser2.add_argument('--convergence_method', default='duplication', type=str,
                          choices=['duplication', 'improvement'],
                          help='Stop run if --stop_if_converged argument is used.'
@@ -1683,6 +1689,7 @@ def main():
                          stop_if_converged=args.stop_if_converged,
                          convergence_rate=args.convergence_rate,
                          convergence_method=args.convergence_method,
+                         n_iter_converged=args.n_iter_converged
                          )
 
     # gen_params = dict(vars(g))
