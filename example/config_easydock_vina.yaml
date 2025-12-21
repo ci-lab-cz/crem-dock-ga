@@ -1,0 +1,5 @@
+protein: 2btr_A.pdbqt
+protein_setup: config_box.txt
+exhaustiveness: 8
+seed: 1024
+n_poses: 1

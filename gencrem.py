@@ -1,0 +1,1739 @@
+import argparse
+import itertools
+import logging
+import math
+import os
+import sqlite3
+import tempfile
+import time
+from functools import partial
+from itertools import chain
+from multiprocessing import get_context
+from operator import attrgetter
+
+import numpy as np
+from easydock import database as eadb
+from easydock.run_dock import get_supplied_args, docking
+from rdkit import Chem
+from rdkit import RDLogger
+# from rdkit.Chem import AllChem
+# from rdkit.Chem import DataStructs
+
+import arg_types
+import crossover
+import database
+import dynamic_fitness
+import get_atom_contribution
+import mutation
+from arg_types import cpu_type, filepath_type
+
+import yaml
+from auxiliary import init_worker, timed
+
+import warnings
+warnings.filterwarnings("ignore", category=UserWarning)
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+warnings.filterwarnings("ignore", message=".*DEPRECATION WARNING: please use GetValence.*")
+
+RDLogger.DisableLog('rdApp.*')
+RDLogger.DisableLog('rdApp.warning')   # hides all RDKit warnings
+
+import multiprocessing.pool as mp_pool
+
+
+
+
+def _worker_init():
+    """Executed once in every worker process."""
+    import rdkit.Chem as Chem
+    from crem.crem import mutate_mol
+    init_worker()
+
+    # preload gnina/vina models etc. to amortise disk IO
+
+
+class GeneticAlgorithm(object):
+    def __init__(self, source_fname, out_dbname, crem_dbname, fitness_population_function,
+                 fitness_chromosome_function,
+                 config, mol_dock_func, priority_func, tautomerization,
+                 max_mw=450, max_rmsd=None, max_rtb=4, max_logp=6, max_tpsa=120,
+                 dask_client=None, population_replicas=1, generations=10,
+                 mutation_rate=0.7, elitism=True, maximise_fitness=True, population_size=10,
+                 protonation=None, plif_list=None, protein_h=None, plif_cutoff=1, plif_sim_map=None, prefix=None, dock_program='vina',
+                 ncpu=1, return_duplicates=True, max_lifetime=10, gen_mode='parallel',
+                 norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplicate',
+                 no_contrib=False, verbose=False, seed=None):
+        """Instantiate the Genetic Algorithm.
+        :type dock_program: gnina or vina
+        :param  source_fname: SMILES or SDF with 3D coordinates
+        :param  out_dbname:
+        :param crem_dbname: path to DB file with fragment replacements
+        :param population_replicas: int Number of replicas of populations
+        :param generations: int number of generations to evolve
+        :param mutation_rate: float rate of mutation operation from 0 to 1
+        :param elitism: bool always copy the best fitted molecule to the new replicas_populations
+         (replace first random molecule in the new replicas_populations)
+        :param maximise_fitness: bool
+        :param population_size: int max number of molecules per replicas_populations
+        :param protonation: bool
+        :param random seed: int. defaults to None
+        """
+
+        self.initial_data = []
+        self.fname = source_fname
+
+        self.pool = None
+
+        self.T = 1.0
+        self.calc_contrib = not no_contrib  # True  # True
+        self.ev_term = 'mol_fitness'  # 'mol_fitness' 'docking_score'
+        # self.accept_func = np.exp2
+        self.max_lifetime = max_lifetime
+        self.gen_mode = gen_mode
+        self.norm_func = norm_func
+        self.elitism = elitism
+
+        self.stop_if_converged = stop_if_converged
+        self.convergence_rate = convergence_rate
+        self.convergence_method = convergence_method
+        self.duplication_mol_rate_iter_count = 0
+        self.current_duplication_mol_iter_rate = None
+        self.best_dock_score = None
+
+        self.tautomerization = tautomerization
+
+        if population_replicas != 1:
+            raise ValueError('Multiple populations per run are no longer supported. '
+                             'Set population_replicas to 1.')
+
+        self.population_replicas = 1
+        self.generations = generations
+        self.mutation_rate = mutation_rate
+        # self.elitism = elitism
+        # self.maximise_fitness = maximise_fitness
+
+        self.population_size = population_size
+        # seed random_object number generator
+        self.random_object = np.random.default_rng(seed=seed)
+        self.current_replicas_populations = []
+        self.n_iteration = None
+        self.n_mol = 0
+
+        # self.tournament_size = max(2, self.population_replicas // 10)
+
+        self.config = config
+        self.mol_dock_func = mol_dock_func
+        self.priority_func = priority_func
+
+        # self.max_rmsd = max_rmsd
+        self.max_mw = max_mw
+        self.max_rtb = max_rtb
+        self.max_logp = max_logp
+        self.max_tpsa = max_tpsa
+
+        # self.max_mw_range = 100
+        # self.max_rtb_range = 2
+        # self.max_logp_range = 2
+        # self.max_tpsa_range = 100
+        #
+        self.max_mw_range = 0
+        self.max_rtb_range = 0
+        self.max_logp_range = 0
+        self.max_tpsa_range = 0
+
+        physchem_range_dict = {
+            'max_mw_plus_range': max_mw + self.max_mw_range,
+            'max_rtb_plus_range': max_rtb + self.max_rtb_range,
+            'max_logp_plus_range': max_logp + self.max_logp_range,
+            'max_tpsa_plus_range': max_tpsa + self.max_tpsa_range
+        }
+
+        self.protonation = protonation
+        self.plif_list = plif_list
+        self.plif_protein_fname = protein_h
+
+        self.ncpu = ncpu
+
+        self.dask_client = dask_client
+
+        self.smi_uniq_pool = set()
+
+        # self.terms = ['docking_score', 'mw', 'logp', 'rtb']
+
+        self.crossover_db = os.path.join(os.path.dirname(out_dbname),
+                                         f'{os.path.basename(out_dbname).split(".")[0]}_crossover.db')
+        self.db_fragment = crem_dbname
+
+        self.physchem_range_dict = physchem_range_dict
+
+        self.fitness_population_function = fitness_population_function
+        self.fitness_chromosome_function = fitness_chromosome_function
+
+        self.sigmoid_param_dict = {'midpoint': {}, 'curve_rate': {}}
+
+        self.maximise_fitness = maximise_fitness
+
+        self.terms_to_minimize = ['mw', 'logp', 'rtb', 'rmsd']
+        self.terms_to_maximize = ['plif_sim']
+
+        dock_config = database.parse_config(config_fname=config)
+
+        self.dock_program = dock_program
+        if dock_program == 'gnina' and 'cnn_scoring' in dock_config and dock_config['cnn_scoring'].lower() != 'none':
+            self.terms_to_maximize.append('docking_score')
+            self.dock_scoring = 'gnina'
+            self.dock_program = dock_program
+        else:
+            self.terms_to_minimize.append('docking_score')
+            if dock_program == 'vina':
+                self.dock_scoring = 'vina'
+            elif dock_program == 'qvina':
+                self.dock_scoring = 'qvina'
+            elif dock_program == 'vina-gpu':
+                self.dock_scoring = 'vina-gpu'
+            else:
+                self.dock_scoring = 'smina'
+
+        logging.debug(f'Terms to maximize: {self.terms_to_maximize}')
+        logging.debug(f'Terms to minimize: {self.terms_to_minimize}')
+
+        # self.terms = ['docking_score']
+        self.terms = []
+        if plif_list:
+            self.terms.append('plif_sim')
+        if max_rmsd:
+            self.terms.append('rmsd')
+
+        # self.cutoff_dict = {'plif_sim': plif_cutoff, 'rmsd': max_rmsd}
+        self.cutoff_dict = {'rmsd': max_rmsd}
+        # self.plif_map = plif_contact_map_values
+        self.plif_map = dynamic_fitness.get_plif_map(plif_contact_map_values=plif_sim_map,
+                                                     plif_list=self.plif_list)
+
+        logging.info(f'Fitness terms: {self.terms}')
+
+        self.prefix = prefix
+        self.out_dbname = out_dbname
+
+        # self.db_access = DB_access(prefix=prefix, out_dbname=out_dbname)
+
+        self.return_duplicates = return_duplicates
+        self.verbose = verbose
+
+    def get_conn(self, kwargs={}):
+        return sqlite3.connect(self.out_dbname, **kwargs)
+
+    def open_pool(self, ncpu: int):
+        def create_pool(ncpu):
+            ctx = get_context("fork")
+            return ctx.Pool(
+                processes=ncpu,
+                maxtasksperchild=500,  # avoid memory leaks
+                initializer=_worker_init
+            )
+
+        if self.pool is None or self.pool._state in (mp_pool.CLOSE, mp_pool.TERMINATE):
+            logging.debug('reset pool')
+            self.pool = create_pool(ncpu)
+        else:
+            logging.warning('Try to open a new pool while other pool is running.'
+                            ' The running pool will be reused, no new pool will be created.')
+
+
+    def close_pool(self):
+        if self.pool and self.pool._state not in (mp_pool.CLOSE, mp_pool.TERMINATE):
+            self.pool.close()
+            self.pool.join()
+            self.pool = None
+
+
+
+    def make_docking(self, smi_list=None, rescore_only=False):
+        """
+        Protonate, make docking and update db
+        """
+
+        self.close_pool()
+
+        conn = self.get_conn()
+        try:
+            if smi_list:
+                _smi_list = [f'"{i}"' for i in smi_list]
+                add_sql = f' AND smi IN ({", ".join(map(str, _smi_list))})'
+            else:
+                add_sql = ' AND iteration=(SELECT MAX(iteration) from mols)'
+
+            if self.protonation:
+                warnings.filterwarnings("ignore", message=".*DEPRECATION WARNING: please use GetValence.*")
+                RDLogger.DisableLog('rdApp.*')
+                RDLogger.DisableLog('rdApp.warning')  # hides all RDKit warnings
+
+                s = time.time()
+                logging.debug(f'Iteration {self.n_iteration} start protonation')
+                eadb.add_protonation(db_fname=self.out_dbname, program=self.protonation, tautomerize=False,
+                                     add_sql=add_sql)
+                logging.debug(f'Iteration {self.n_iteration} end protonation '
+                              f'in {round(time.time() - s, 3)} s')
+            # logging.debug(f'iteration {iteration}, start mols selection for docking')
+            # can use mols from chromosomes?
+            mols = list(eadb.select_mols_to_dock(conn, add_sql=add_sql))
+
+            s = time.time()
+            logging.debug(f'Iteration {self.n_iteration} start docking for {len(mols)} mols')
+
+            if len(mols) == 0:
+                return
+
+
+            ncpu_per_complex = max(min(max(self.ncpu // len(mols), 1), self.ncpu), 5)
+            # ncpu_per_complex = min(max(self.ncpu // len(mols), 1), self.ncpu)
+            dock_in_parallel = max(self.ncpu // ncpu_per_complex, 1)
+            dock_in_parallel = dock_in_parallel + 1 if dock_in_parallel > 1 else dock_in_parallel
+
+            logging.debug(f'calc dock param: ncpu_per_complex:{ncpu_per_complex} '
+                          f'dock_in_parallel: {dock_in_parallel} ')
+
+            if not rescore_only:
+                config = database.parse_config(self.config)
+                if self.dock_program == 'vina-gpu':
+                    dock_in_parallel = 2   #gpu
+                else:
+                    config['ncpu'] = ncpu_per_complex + 4
+
+                try:
+                    with tempfile.NamedTemporaryFile(suffix='tmp.yml',
+                                                     dir=os.path.dirname(self.out_dbname), mode='w',
+                                                     encoding='utf-8', delete=False) as tmp_config_file:
+                        yaml.dump(config, tmp_config_file)  # , default_flow_style = False)
+
+                        logging.debug(f'config: {config} {tmp_config_file.name}')
+
+                        n = 0
+                        for mol_id, res in docking(mols,
+                                                   dock_func=self.mol_dock_func,
+                                                   dock_config=tmp_config_file.name,
+                                                   priority_func=self.priority_func,
+                                                   ncpu=dock_in_parallel,
+                                                   dask_client=self.dask_client):
+                            n += 1
+                            if res:
+                                eadb.update_db(db_conn=conn, mol_id=mol_id, data=res)
+                finally:
+                    os.remove(tmp_config_file.name)
+                    logging.debug(f'Iteration {self.n_iteration} end docking for {n} mols '
+                                  f'in {round(time.time() - s, 3)} s')
+
+            else:
+                if self.dock_program == 'gnina':
+                    rescore_mol_dock_func = get_atom_contribution.rescore_gnina
+                elif self.dock_program == 'vina':
+                    rescore_mol_dock_func = get_atom_contribution.rescore_vina
+                elif self.dock_program == 'qvina':
+                    rescore_mol_dock_func = get_atom_contribution.rescore_qvina
+                elif self.dock_program == 'vina-gpu':
+                    rescore_mol_dock_func = get_atom_contribution.rescore_vinagpu
+
+                n = 0
+                ctx = get_context("fork")
+                with ctx.Pool(min(len(mols), self.ncpu)) as p:
+                    for mol_id, res in p.imap_unordered(
+                            partial(rescore_mol_dock_func, config=self.config, ligand_pdbqt_string=False,
+                                    ncpu_per_complex=ncpu_per_complex + 4),
+                            mols, chunksize=1):
+                        n += 1
+                        if res:
+                            eadb.update_db(db_conn=conn, mol_id=mol_id, data=res)
+
+                    logging.debug(f'Iteration {self.n_iteration} end rescoring docking for {n} mols')
+
+            molids = None if not smi_list else [i[0] for i in database.get_terms(conn=conn,
+                                                                                 smi_list=smi_list, terms=['id'])]
+
+            # self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+
+            logging.debug(f'Iteration {self.n_iteration} Start  DB update, rmsd and plif calculation')
+            database.update_db(conn,
+                               mol_ids=molids,
+                               plif_ref=self.plif_list,
+                               plif_protein_fname=self.plif_protein_fname,
+                               ncpu=self.ncpu)
+            logging.debug(f'Iteration {self.n_iteration} DB was updated, rmsd and plif were calculted')
+
+            # res = dict()
+            # mol_data = database.get_docked_mol_data(self._conn, self.n_iteration)
+            # logging.debug(f'iteration {self.n_iteration}, docked mols count: {mol_data.shape[0]}')
+
+            self.__update_not_docked_mols(conn=conn)
+
+        finally:
+            conn.close()
+            self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+
+        # if self.gen_mode =='parallel':
+        if len(self.terms) > 0:
+            logging.debug(f'Calc update mol fitness Iteration {self.n_iteration} ')
+            dynamic_fitness.calc_and_save_mol_fitness(db_fname=self.out_dbname,
+                                                      sigmoid_param_dict=self.sigmoid_param_dict,
+                                                      terms=self.terms, cutoff_dict=self.cutoff_dict,
+                                                      plif_map=self.plif_map,
+                                                      fitness_chromosome_function=self.fitness_chromosome_function,
+                                                      terms_to_minimize=self.terms_to_minimize,
+                                                      terms_to_maximize=self.terms_to_maximize,
+                                                      pool=self.pool, molids=molids)
+
+            logging.debug(f'end update dynamic fitness Iteration {self.n_iteration} ')
+        #     update_all_fitnesses, self.sigmoid_param_dict = dynamic_fitness.update_gene_fitness(
+        #         db_fname=self.out_dbname,
+        #         sigmoid_param_dict=self.sigmoid_param_dict,
+        #         terms=self.terms, plif_cutoff=self.plif_cutoff,
+        #         fitness_chromosome_function=self.fitness_chromosome_function,
+        #         max_rmsd=self.max_rmsd,
+        #         terms_to_minimize=self.terms_to_minimize,
+        #         terms_to_maximize=self.terms_to_maximize,
+        #         molids=molids, ncpu=self.ncpu,
+        #         iteration=self.n_iteration, update_db=True, #if self.gen_mode =='parallel' else False,
+        #         pool = self.pool
+        #     )
+        #     if update_all_fitnesses:
+        #         self.calculate_chromosome_fitness(update=True)
+        #     logging.debug('end update dynamic fitness')
+
+        # self.pool = get_pool(ncpu=min(self.population_size, self.ncpu*10))
+
+    def calculate_chromosome_fitness(self, update=False):
+        """Calculate the fitness of every molecule of the each replicas_populations for the current replicas_populations using
+        the supplied fitness_chromosome_function.
+        :param update: bool. Update fitness of all molecules in the current generation.
+        Is uses when dynamic fitness was updated
+
+        return None
+        """
+        conn = self.get_conn()
+
+        try:
+            for population in self.current_replicas_populations:
+                for molecule in population.chromosomes:
+                    if (not molecule.HasProp('_mol_fitness') or update) and len(self.terms) > 0:
+                        value = database.get_terms(conn=conn,
+                                                   smi_list=[molecule.GetProp('__smi')],
+                                                   terms=['mol_fitness'])[0][0]
+                        if value:
+                            molecule.SetDoubleProp('_mol_fitness', float(value))
+                    if not molecule.HasProp('_docking_score'):
+                        value = database.get_terms(conn=conn,
+                                                   smi_list=[molecule.GetProp('__smi')],
+                                                   terms=['docking_score'])[0][0]
+                        if value:
+                            molecule.SetDoubleProp('_docking_score', float(value))
+                        # molecule.SetDoubleProp('_mol_fitness, self.fitness_chromosome_function(molecule, self._conn))
+        finally:
+            conn.close()
+
+    def calculate_and_log_population_fitness(self):
+        """Calculate the fitness of every member of the given replicas_populations using
+        the supplied fitness_population_function.
+        """
+        # if self.gen_mode == 'parallel':
+        if self.terms:
+            for population in self.current_replicas_populations:
+                population.fitness = self.fitness_population_function(population.chromosomes)
+
+        conn = self.get_conn()
+        try:
+            database.log_population_info_to_db(conn=conn,
+                                               current_replicas_populations=self.current_replicas_populations,
+                                               n_iteration=self.n_iteration)
+        finally:
+            conn.close()
+
+    def assign_atom_contribution(self):
+        """
+        assign _atom_contribution property to each mol_to_mutate_withHs in populations if have not set up yet
+        :return:
+        """
+        logging.debug(f'start atom contribution assignation Iteration {self.n_iteration} ')
+        # TODO redo to more efficient way
+
+        smi_list = [mol.GetProp('__smi') for population in self.current_replicas_populations for mol in
+                    population.chromosomes if (not mol.HasProp('_protected_contrib_canon_ids')
+                                               or not mol.HasProp('_mol_atom_contrib'))]  # and mol.GetDoubleProp('_mol_fitness') > 0]
+        conn = self.get_conn()
+        try:
+            atom_contributions_terms = database.get_terms(
+                conn=conn, smi_list=smi_list,
+                terms=['smi', 'mol_atom_contribution_map', 'protected_contrib_canon_ids'])
+            atom_contrib_dict = {i[0]: i[1] for i in atom_contributions_terms}
+            canon_idxs_contrib_dict = {i[0]: i[2] for i in atom_contributions_terms}
+
+            for population in self.current_replicas_populations:
+                for mol in population.chromosomes:
+                    if not mol.HasProp('_protected_contrib_canon_ids') or not mol.HasProp('_mol_atom_contrib'):
+                        # and mol.GetDoubleProp('_mol_fitness') > 0):
+                        if not atom_contrib_dict[mol.GetProp('__smi')]:
+                            continue
+                        mol.SetProp('_mol_atom_contrib', atom_contrib_dict[mol.GetProp('__smi')])
+                        mol.SetProp('_protected_contrib_canon_ids', canon_idxs_contrib_dict[mol.GetProp('__smi')])
+
+            logging.debug(f'end atom contribution assignation Iteration {self.n_iteration} ')
+        finally:
+            conn.close()
+
+    def rank_populations(self):
+        """Return the sorted current_replicas_populations by fitness according to the order defined by
+        maximise_fitness.
+        """
+        return sorted(self.current_replicas_populations, key=attrgetter('fitness'),
+                      reverse=self.maximise_fitness)
+
+    def insert_random_starting_structures_to_db(self):
+        """
+
+        :return:
+        """
+
+        def __get_random_set(input_mol_list, population_replicas, population_size, random_object):
+            """
+            select randomly set with N size
+            :param input_mol_list:
+            :param population_replicas:
+            :param population_size:
+            :param random_object:
+            :return:
+            """
+            n_to_choose_mols = population_replicas * population_size
+            n_input_mols = len(input_mol_list)
+            if n_input_mols > n_to_choose_mols:
+                return list(random_object.choice(input_mol_list, size=n_to_choose_mols, replace=False))
+            else:
+                return input_mol_list
+
+        input_suffix = '.' + self.fname.split('.')[-1].lower()
+        if input_suffix in ['.smi', '.smiles']:
+            with open(self.fname) as f:
+                input_list = f.readlines()
+
+        elif input_suffix == '.sdf':
+            input_list = list(Chem.SDMolSupplier(self.fname))
+        else:
+            raise ValueError('input file with fragments has unrecognizable extension.'
+                             'Only SMI, SMILES and SDF are allowed.')
+
+        conn = self.get_conn()
+        make_docking = True
+        try:
+            if len(input_list) > 1:
+                random_set = __get_random_set(input_list,
+                                              population_replicas=self.population_replicas,
+                                              population_size=self.population_size,
+                                              random_object=self.random_object
+                                              )
+                try:
+                    with tempfile.NamedTemporaryFile(suffix=input_suffix,
+                                                     dir=os.path.dirname(self.out_dbname), mode='w',
+                                                     encoding='utf-8', delete=False) as tmp:
+                        if input_suffix in ['.smi', 'smiles']:
+                            tmp.writelines([''.join(random_set)])
+                        elif input_suffix == '.sdf':
+                            writer = Chem.SDWriter(tmp.name)
+                            for m in random_set:
+                                writer.write(m)
+                            writer.close()
+
+                    make_docking = database.insert_random_starting_structures_to_db(conn=conn,
+                                                                                    fname=tmp.name,
+                                                                                    out_dbname=self.out_dbname,
+                                                                                    prefix='start')
+                finally:
+                    os.remove(tmp.name)
+            else:
+                make_docking = database.insert_random_starting_structures_to_db(conn=conn,
+                                                                                fname=self.fname,
+                                                                                out_dbname=self.out_dbname,
+                                                                                prefix='start')
+        finally:
+            conn.close()
+
+        logging.debug(f'Make docking for input mols: {make_docking}')
+        return make_docking
+
+    def __add_new_starting_mols(self, start_mols, init_mols, max_attempt, n_required_mols,
+                                tautomerization, initial_smi_uniq_pool, **kwargs):
+        def get_idxs_to_mutate(N, k):
+            '''
+
+            :param N: number of start mols
+            :param k: number of required mols
+            :return: idxs_to_mutate: list, return_n_mol: int
+            '''
+            if N >= k:
+                idxs_to_mutate = self.random_object.integers(0, N, size=k, dtype=np.intp)
+                # idxs_to_mutate = [self.random_object.integers(0, len(start_mols) - 1) for _ in
+                #                   range(n_required_mols - len(start_mols))]
+                return_n_mol = 1
+            else:
+                return_n_mol = int(np.ceil(k / N))
+                idxs_to_mutate = list(range(N))
+
+            return idxs_to_mutate, return_n_mol
+
+        # Avoid duplicates, but if enough solutions are not found then duplicates
+        logging.info('Initial populations: Use mutation procedure to create input data')
+        logging.debug('Start filling starting populations')
+        # max_size_by_user = kwargs['max_size']
+        # kwargs['max_size'] = min(max_size_by_user, 3)
+
+        new_mols = init_mols.copy()
+
+        for n_attempt in range(0, max_attempt+1):
+            if len(new_mols) >= n_required_mols:
+                break
+
+            if len(start_mols) == 1:
+                idxs_to_mutate = [0]
+                return_n_mol = n_required_mols - len(new_mols)
+                map_func = map
+                ncores = self.ncpu
+                if n_attempt > 0:
+                    return_n_mol *= 2
+            else:
+                N = len(start_mols)
+                k = max(0, n_required_mols - len(new_mols))
+                idxs_to_mutate, return_n_mol = get_idxs_to_mutate(N=N, k=k)
+                self.open_pool(min(len(idxs_to_mutate), self.ncpu * 10))
+                map_func = self.pool.map
+                ncores = 1
+
+
+            add_n_mol = max(0, n_required_mols - len(new_mols))
+
+            to_add_smi_list = []
+            prepared_data_to_db_not_uniq_list = []
+
+            # ncpu mutate crem?
+            logging.debug(f'np.array(start_data)[idxs_to_mutate]): {idxs_to_mutate} '
+                          f'return_n_mol: {return_n_mol} '
+                          f'n_attempt: {n_attempt} '
+                          f'{kwargs}')
+            for mut_res_list in map_func(partial(mutation.mp_mutate_mol,
+                                                 n_iteration=0,
+                                                 batch_size=50,
+                                                 tautomerization=tautomerization,
+                                                 return_n_mol=return_n_mol,
+                                                 return_duplicates=self.return_duplicates,
+                                                 fragment_db=self.db_fragment,
+                                                 physchem_range_dict=self.physchem_range_dict,
+                                                 ncores=ncores, prefix=self.prefix,
+                                                 smi_uniq_set_per_1_population=initial_smi_uniq_pool,
+                                                 # max_size_by_user=max_size_by_user,
+                                                 db_fname=self.out_dbname,
+                                                 timeout=1000,
+                                                 **kwargs),
+                                         np.array(start_mols)[idxs_to_mutate]
+                                         # [m.GetProp('__smi') for m in np.array(start_mols)[idxs_to_mutate]]
+                                         ):
+                # set(different_values).intersection(smi_pool)
+                for mutated_smi, data_to_insert_mol in mut_res_list:
+                    if data_to_insert_mol:
+                        prepared_data_to_db_not_uniq_list.append(tuple(data_to_insert_mol))
+                    if mutated_smi:
+                        to_add_smi_list.append(mutated_smi)
+
+
+            # if max_size_by_user and kwargs['max_size'] < max_size_by_user:
+            #     kwargs['max_size'] = min(kwargs['max_size'] + 2, max_size_by_user)
+
+            if not to_add_smi_list:
+                logging.debug(f'No new molecules to insert '
+                              f'Length: {len(new_mols)} '
+                              f'Init mols: {[i.GetProp("_Name") for i in new_mols]} '
+                              # f'Max size: {max_size} '
+                              f'n_attempt attempt: {n_attempt} ')
+                continue
+
+            # problem with pool and sqlite?
+            conn = self.get_conn()
+            cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa',
+                    'protected_user_canon_ids', 'protected_fragment', 'parent_original_id']
+            try:
+                prepared_data_to_db_list, uniq_smi_list, self.n_mol = database.check_insert_data_for_duplicates_in_db(
+                    conn=conn, data=prepared_data_to_db_not_uniq_list, n_mol=self.n_mol,
+                    n_iteration=self.n_iteration)
+
+                if len(uniq_smi_list) > add_n_mol:
+                    uniq_smi_list = uniq_smi_list[:add_n_mol]
+                    prepared_data_to_db_list = prepared_data_to_db_list[:add_n_mol]
+
+
+                initial_smi_uniq_pool.update(uniq_smi_list)
+                eadb.insert_db(self.out_dbname, data=prepared_data_to_db_list, cols=cols)
+                logging.debug(f'Iteration {self.n_iteration} {len(prepared_data_to_db_list)} new molecules were inserted in DB')
+
+                self.make_docking(smi_list=uniq_smi_list)
+
+                # threshold_operator = '>'
+                new_mols.extend(database.get_mols_from_db(conn=conn,
+                                                          id_list=uniq_smi_list, id_term='smi',
+                                                          add_sql=f'AND docking_score IS NOT NULL'
+                                                          # add_sql=f'AND (mol_fitness IS NULL OR mol_fitness {threshold_operator} 1e-08)'
+                                                          ))
+                logging.debug(f'Length: {len(new_mols)} '
+                              f'Init mols: {[i.GetProp("_Name") for i in new_mols]} '
+                              f'Init mols scores: {[i.GetDoubleProp("_docking_score") for i in new_mols]} '
+                              f'Init mols mol_fitness: {[i.GetDoubleProp("_mol_fitness") for i in new_mols if i.HasProp("_mol_fitness")]} '
+                              f'New mols: {len(to_add_smi_list)} '
+                              f'Return n mol: {return_n_mol} '
+                              f'n_required_mols: {n_required_mols}'
+                              f'Attempt: {n_attempt}')
+
+            finally:
+                conn.close()
+                # self.close_pool()
+
+        logging.debug('Finish generating starting molecules: '
+                      f'Unique molecules: {len(initial_smi_uniq_pool)} from '
+                      f'{n_required_mols}')
+
+        return list(new_mols)
+
+    def _create_init_mols(self, max_attempt=2, restart=False, tautomerization=True, **kwargs):
+        """
+
+        :param max_attempt:
+        :param restart:
+        :param kwargs:max_size
+        :return:
+        """
+
+        ## TODO work with smiles? instead of mols
+        # TODO if we return *10 molecules and then select the best?
+        with sqlite3.connect(self.out_dbname) as conn:
+            cur = conn.cursor()
+            if restart:
+                children_smi = list(chain.from_iterable(cur.execute(f"SELECT smi FROM mols WHERE parent_id is not NULL and iteration = 0 ")))
+            #     start_mol_smis = list(
+            #         chain.from_iterable(cur.execute(f"SELECT smi FROM mols WHERE iteration = 0 AND (mol_fitness IS NULL OR mol_fitness > 1e-08)")))
+            # else:
+            #     start_mol_smis = list(chain.from_iterable(cur.execute(f"SELECT smi FROM mols WHERE iteration = 0")))
+                children_data = database.get_mols_from_db(conn=conn, id_list=children_smi, id_term='smi')
+
+            else:
+                children_smi, children_data = [], []
+
+            start_mol_smis = list(chain.from_iterable(cur.execute(f"SELECT smi FROM mols WHERE parent_id is NULL")))
+            start_data = database.get_mols_from_db(conn=conn, id_list=start_mol_smis, id_term='smi')
+            cur.close()
+
+        random_idxs = list(range(len(start_data)))
+        self.random_object.shuffle(random_idxs)
+        start_data = list(np.array(start_data)[random_idxs])
+
+        initial_smi_uniq_pool = set(start_mol_smis+children_smi)
+        # self.initial_mols_list - start mol list to return new mols if lifetime exceed
+        self.initial_mols_list = start_data
+
+        logging.debug(f'Start molecules: {len(start_data)}')
+
+        n_required_mols = self.population_replicas * self.population_size
+
+        # fill by any molecule, no need for mol_fitness filter
+        self.initial_data = start_data.copy()
+        if children_data:
+            self.initial_data.extend(children_data)
+            # [mol for mol in  start_data.copy()]  # if (not mol.HasProp('_mol_fitness') or mol.GetDoubleProp('_mol_fitness') > 1e-08)]
+
+        # initial_data = []
+        # self.initial_data = initial_data  # [] # if one don't want to include input mols in initial iteration, but only put mutations
+        # TODO if add initial mols to all populations?
+
+        if len(self.initial_data) == n_required_mols:
+            logging.info('Initial populations: Use input data')
+
+        if len(self.initial_data) < n_required_mols:
+            logging.info(f'Initial populations: Not enough candidates in the input data: {len(self.initial_data)} '
+                         f'The required {n_required_mols-len(self.initial_data)} molecules will be generated by CReM procedure.')
+            self.initial_data = self.__add_new_starting_mols(start_mols=start_data.copy(),
+                                                             init_mols= self.initial_data,
+                                                             max_attempt=max_attempt,
+                                                             n_required_mols=n_required_mols,
+                                                             tautomerization=tautomerization,
+                                                             initial_smi_uniq_pool=initial_smi_uniq_pool, **kwargs)
+            # else:
+                # idxs_to_duplicate = [self.random_object.integers(0, len(self.initial_data) - 1) for _ in
+                #                      range(n_required_mols - len(self.initial_data))]
+                # self.initial_data = self.initial_data + np.array(self.initial_data)[idxs_to_duplicate]
+
+        if len(self.initial_data) > n_required_mols:
+            # get best n_attempt molecules
+            logging.debug(f'Generated more candidates than necessary ({len(self.initial_data)} > {n_required_mols}). '
+                          f'Best topN required molecules will be selected')
+
+            mols_with_fitness = dynamic_fitness.calculate_full_fitness(
+                parents_and_children_list=self.initial_data,
+                n_mol_fitness_terms=len(self.terms),
+                scoring=self.dock_scoring, pool=self.pool, norm_func=self.norm_func)
+
+            if len(mols_with_fitness) <= n_required_mols:
+                self.initial_data = mols_with_fitness[:, 0]
+            else:
+                if round(sum(mols_with_fitness[:, 1]), 3) != 1:
+                    probs = np.array(mols_with_fitness[:, 1] / sum(mols_with_fitness[:, 1])).astype(float)
+                else:
+                    probs = mols_with_fitness[:, 1]
+
+                selected_idxs = self.random_object.choice(range(len(mols_with_fitness)),
+                                                          size=n_required_mols, replace=False, p=probs)
+
+                self.initial_data = mols_with_fitness[selected_idxs, 0]
+
+            if len(self.terms) > 0:
+                logging.debug(
+                    f'Selected: {[(i.GetProp("_Name"), i.GetProp("_mol_fitness"), i.GetProp("_docking_score")) for i in self.initial_data]} '
+                    f'Length: {len(self.initial_data)}')
+            else:
+                logging.debug(
+                    f'Selected: {[(i.GetProp("_Name"), i.GetProp("_docking_score")) for i in self.initial_data]} '
+                    f'Length: {len(self.initial_data)}')
+
+        # couldn't find enough candidates within __add_new_starting_mols function
+        if len(self.initial_data) < n_required_mols:
+            logging.debug(f'Could not find enough init candidates. '
+                          f'Missing {n_required_mols - len(self.initial_data)} candidates.'
+                          f'It will be filled by random candidates from db.')
+
+            # smi_list = list(itertools.chain.from_iterable(self.get_topN_best_dock_smi(N=n_required_mols - len(self.initial_data))))
+            with sqlite3.connect(self.out_dbname) as conn:
+                smi_list = database.get_docked_mol_ids(conn=conn, iteration=0)
+                mols_from_db = database.get_mols_from_db(conn=conn, id_list=smi_list, id_term='id')
+
+            N = len(self.initial_data)
+            k = max(0, n_required_mols - N)
+
+            # With replacement (duplicates allowed)
+            idxs_to_duplicate = self.random_object.integers(0, N, size=k, dtype=np.intp)
+            # ids_to_duplicate = self.random_object.choice(range(len(mols_from_db)),
+                                        # size=n_required_mols - len(self.initial_data), replace=True)
+
+            self.initial_data.extend(np.array(mols_from_db)[idxs_to_duplicate])
+
+
+            # logging.debug(f'Select init mols from db: {[i.GetProp("_docking_score") for i in mols_to_add]}')
+            # self.initial_data.extend(mols_to_add)
+            # if len(self.initial_data) < n_required_mols:
+            #     mols_to_duplicate = [
+            #         Chem.Mol(self.initial_data[self.random_object.integers(0, max((len(self.initial_data) - 1, 1)))])
+            #         for _ in
+            #         range(n_required_mols - len(self.initial_data))]
+            #     self.initial_data.extend(mols_to_duplicate)
+
+        logging.debug(f'Finish initialization of starting molecules: '
+                      f'Length: {len(self.initial_data)} '
+                      f'Start molecules: {[i.GetProp("_Name") for i in self.initial_data]} '
+                      f'Start dock scores: {[round(i.GetDoubleProp("_docking_score"), 3) for i in self.initial_data]} '
+                      f'Start mol_fitness: {[i.GetDoubleProp("_mol_fitness") for i in self.initial_data if i.HasProp("_mol_fitness")]} '
+                      )
+
+    def __get_init_population_data(self, id_population):
+        """Fill replicas_populations by random molecules
+        :returns: candidate solution representation as a list
+        """
+        population_data = self.initial_data[
+            id_population * self.population_size:id_population * self.population_size + self.population_size]
+        return population_data
+
+    def _create_initial_population(self, smi_uniq_pool):
+        """Create members of the first replicas_populations randomly.
+        """
+        initial_replicas_populations = []
+
+        for n in range(self.population_replicas):
+            chromosomes = self.__get_init_population_data(id_population=n)
+            population = Population(chromosomes, n=n)
+
+            initial_replicas_populations.append(population)
+            smi_uniq_pool.update([mol.GetProp('__smi') for mol in chromosomes])
+
+        return initial_replicas_populations, smi_uniq_pool
+
+    # def fill_new_population(self, n):
+    #     """
+    #
+    #     :param n: repeat mutations
+    #     :return: chromosome_child_1, chromosome_child_2, dict
+    #     """
+    #     parent_1 = copy.deepcopy(self.selection_function(self.replicas_populations))
+    #     parent_2 = copy.deepcopy(self.selection_function(self.replicas_populations))
+    #
+    #     child_1, child_2 = parent_1, parent_2
+    #     child_1.fitness, child_2.fitness = 0, 0
+    #     child_1.mutation, child_2.mutation = [], []
+    #     child_1.idx_to_mutate, child_2.idx_to_mutate = [], []
+    #
+    #     child_1.chromosomes, child_2.chromosomes = self.__crossover_function(parent_1.chromosomes, parent_2.chromosomes)
+    #
+    #     child_1.idx_to_mutate = self.__get_idxs_in_population_to_mutate_child(child_1, n)
+    #     child_2.idx_to_mutate = self.__get_idxs_in_population_to_mutate_child(child_2, n + 1)
+    #     logging.debug(f'Create new child chromosomes: {n}, {n + 1}')
+    #     logging.debug(f'Create new child chromosomes to mutate: {child_1.idx_to_mutate}, {child_2.idx_to_mutate}')
+    #
+    #     return child_1, child_2
+
+    def __create_new_population(self, **kwargs):
+        """Create a new replicas_populations using the genetic operators (selection,
+        crossover, and mutation) supplied.
+        """
+        logging.debug(f'fill new_replicas_population Iteration {self.n_iteration} started')
+
+        # sqlite3 connection cannot be pass to multiple pool  self.close_db()
+
+        ## run mutation procedure
+        batch_size = 100
+        if self.n_iteration <= 10:
+            batch_size = 50
+        elif self.n_iteration <= 100:
+            batch_size = 1000
+        elif self.n_iteration > 100:
+            batch_size = 2500
+
+        logging.debug(f'start mutate new replicas_populations for Iteration {self.n_iteration} ')
+        new_replicas_population, new_smi_uniq_pool, n_mol, current_duplication_mol_iter_rate = mutation.mutate_replicas_populations(
+            db_fname=self.out_dbname,
+            replicas_populations=self.current_replicas_populations,
+            smi_uniq_pool=self.smi_uniq_pool,
+            n_iteration=self.n_iteration, tautomerization=self.tautomerization,
+            physchem_range_dict=self.physchem_range_dict, prefix=self.prefix,
+            ncpu=self.ncpu, random_object=self.random_object, mutation_rate=self.mutation_rate,
+            crossover_db=self.crossover_db, fragment_db=self.db_fragment,
+            n_mol=self.n_mol,
+            return_duplicates=self.return_duplicates, batch_size=batch_size,
+            pool=self.pool, initial_mols_list=self.initial_mols_list,
+            population_size=self.population_size,
+            scoring=self.dock_scoring, norm_func=self.norm_func, n_mol_fitness_terms=len(self.terms),
+            plif_protein_fname=self.plif_protein_fname,
+            **kwargs)
+        logging.debug(f'finish mutate new replicas_populations for Iteration {self.n_iteration} ')
+
+        if self.stop_if_converged:
+            self.current_duplication_mol_iter_rate = current_duplication_mol_iter_rate
+            if self.convergence_method == 'duplication':
+                if current_duplication_mol_iter_rate >= self.convergence_rate:
+                    self.duplication_mol_rate_iter_count += 1
+                else:
+                    self.duplication_mol_rate_iter_count = 0
+                logging.warning(f'duplication_mol_rate_iter_count: {self.duplication_mol_rate_iter_count}')
+
+            elif self.convergence_method == 'improvement':
+                new_best_score = self.get_best_dock_score()
+                if self.best_dock_score is not None:
+                    if self.dock_scoring == 'gnina':
+                        if self.best_dock_score >= new_best_score:
+                            self.duplication_mol_rate_iter_count += 1
+                        else:
+                            self.duplication_mol_rate_iter_count = 0
+                    if self.dock_scoring in ['vina', 'smina']:
+                        if self.best_dock_score <= new_best_score:
+                            self.duplication_mol_rate_iter_count += 1
+                        else:
+                            self.duplication_mol_rate_iter_count = 0
+
+                logging.warning(f'improvement_mol_rate_iter_count: {self.duplication_mol_rate_iter_count}. '
+                                f'Best score: {self.best_dock_score}. New score: {new_best_score}')
+
+                self.best_dock_score = new_best_score
+        else:
+            self.duplication_mol_rate_iter_count = 0
+
+        self.current_replicas_populations = new_replicas_population
+        self.smi_uniq_pool = new_smi_uniq_pool
+        self.n_mol = n_mol
+
+        logging.debug(f'docking step Iteration {self.n_iteration} started')
+        self.make_docking()
+        logging.debug(f'docking step Iteration {self.n_iteration} finished')
+
+        logging.debug(f'accept mutation Iteration {self.n_iteration} started')
+
+        conn = self.get_conn()
+        try:
+            self.current_replicas_populations = mutation.accept_mutation(conn=conn,
+                                                                         current_replicas_populations=self.current_replicas_populations,
+                                                                         # ev_term=self.ev_term,
+                                                                         n_mol_fitness_terms=len(self.terms),
+                                                                         population_size=self.population_size,
+                                                                         T_overall=self.T,
+                                                                         initial_mols_list=self.initial_mols_list,
+                                                                         random_object=self.random_object,
+                                                                         return_duplicates=self.return_duplicates,
+                                                                         scoring=self.dock_scoring,
+                                                                         mode=self.gen_mode,
+                                                                         elitism=self.elitism,
+                                                                         max_lifetime=self.max_lifetime,
+                                                                         verbose=self.verbose,
+                                                                         norm_func=self.norm_func,
+                                                                         pool=self.pool)
+            logging.debug(f'accept mutation Iteration {self.n_iteration} finished')
+        finally:
+            conn.close()
+
+    def __create_first_generation(self, max_attempt=2, restart=False, rescore_only=False, **kwargs):
+        """Create the first replicas_populations, calculate the replicas_populations's fitness and
+        """
+
+        to_make_docking = self.insert_random_starting_structures_to_db()
+        logging.debug(f'rescore_only: {rescore_only} and to_make_docking:{to_make_docking}')
+        self.make_docking(rescore_only=rescore_only and not to_make_docking)  # not to_make_docking)
+
+        self._create_init_mols(max_attempt=max_attempt, restart=restart,
+                               tautomerization=self.tautomerization, **kwargs)
+
+        self.random_object.shuffle(self.initial_data)
+
+        self.current_replicas_populations, self.smi_uniq_pool = self._create_initial_population(
+            smi_uniq_pool=self.smi_uniq_pool)
+        # TODO add function score only to x-ray coordinates?
+        # self.__make_docking(score_only=True)
+
+        logging.debug(f'smi_uniq_pool: {self.smi_uniq_pool}')
+        conn = self.get_conn()
+        try:
+            database.log_last_iteration_to_db(conn=conn,
+                                              current_replicas_populations=self.current_replicas_populations)
+        finally:
+            conn.close()
+
+        if self.calc_contrib:
+            s = time.time()
+            # self.close_pool()
+            timed(get_atom_contribution.calculate_and_add_to_db_atom_contribution)(db_fname=self.out_dbname,
+                                                                            population_replicas=self.current_replicas_populations,
+                                                                            ncpu=self.ncpu, config=self.config,
+                                                                            plif_protein_fname=self.plif_protein_fname,
+                                                                            pool=self.pool,
+                                                                            dock_scoring=self.dock_scoring)
+            logging.debug(f'Finish atom contrib calculation for Iteration {self.n_iteration} in {round(time.time() - s, 3)} s')
+            # self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+            timed(self.assign_atom_contribution())
+
+        self.calculate_chromosome_fitness()
+        self.calculate_and_log_population_fitness()
+
+        if self.mutation_rate < 1:
+            crossover.create_or_update_crossover_db(self.mols_from_last_generation(),
+                                                    db_fname_crossover=self.crossover_db,
+                                                    radius=kwargs['radius'],
+                                                    ncpu=self.ncpu)
+        logging.info('Finish initial Iteration')
+
+    def create_next_generation(self, **kwargs):
+        """Create subsequent populations, calculate the replicas_populations fitness and
+        """
+        self.__create_new_population(**kwargs)
+        logging.info(f'create_new_population Iteration {self.n_iteration} ')
+        conn = self.get_conn()
+        try:
+            database.log_last_iteration_to_db(conn=conn,
+                                              current_replicas_populations=self.current_replicas_populations)
+        finally:
+            conn.close()
+
+        if self.calc_contrib:
+            logging.debug(f'Start calculation of atom contribution for Iteration {self.n_iteration} ')
+            s = time.time()
+            # self.close_pool()
+            get_atom_contribution.calculate_and_add_to_db_atom_contribution(db_fname=self.out_dbname,
+                                                                            population_replicas=self.current_replicas_populations,
+                                                                            ncpu=self.ncpu, config=self.config,
+                                                                            plif_protein_fname=self.plif_protein_fname,
+                                                                            pool=self.pool,
+                                                                            dock_scoring=self.dock_scoring)
+            logging.debug(f'End calculation of atom contribution for Iteration {self.n_iteration} in {round(time.time()-s, 3)} s')
+            # self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+            logging.debug(f'Start assignation of atom contribution for Iteration {self.n_iteration} ')
+            s = time.time()
+            self.assign_atom_contribution()
+            logging.debug(f'End assignation of atom contribution for Iteration {self.n_iteration} in {round(time.time()-s, 3)} s')
+
+        logging.debug(f'Start calculate population fitness for Iteration {self.n_iteration} ')
+        timed(self.calculate_chromosome_fitness())
+        timed(self.calculate_and_log_population_fitness())
+        logging.debug(f'End calculate population fitness for Iteration {self.n_iteration} ')
+
+        # self.rank_populations()
+
+        if self.mutation_rate < 1:
+            logging.debug(f'Start crossover db update for Iteration {self.n_iteration} ')
+            crossover.create_or_update_crossover_db(self.mols_from_last_generation(),
+                                                    db_fname_crossover=self.crossover_db,
+                                                    radius=kwargs['radius'],
+                                                    ncpu=self.ncpu)
+            logging.debug(f'End crossover db update for Iteration {self.n_iteration} ')
+        # if self.verbose:
+        logging.debug("Iteration {0} Fitness: {1}\n".format(self.n_iteration, self.best_population()[0]))
+
+    def restore_population_from_db(self):
+        # to check/continue interrupted docking
+        try:
+            self.make_docking()
+
+            logging.debug(f'Start restoring replicas_populations from db')
+            conn = self.get_conn()
+            try:
+                self.current_replicas_populations, self.smi_uniq_pool, self.initial_mols_list, self.n_mol = (
+                    database.restore_populations_fromdb(conn, return_duplicates=self.return_duplicates))
+                if len(self.current_replicas_populations) != 1:
+                    raise ValueError('The stored run contains multiple populations, which is no longer supported. '
+                                     'Please restart with a single population run.')
+            finally:
+                conn.close()
+
+            logging.debug(
+                f'Restored replicas_populations. Number of replicas populations: {len(self.current_replicas_populations)}\n'
+                f'Population size: {[len(i.chromosomes) for i in self.current_replicas_populations]}')
+
+            # self.replicas_populations = replicas_populations
+            # self.smi_uniq_pool = smi_uniq_pool
+            # self.n_mol = n_mol
+
+            self.calculate_chromosome_fitness()
+            self.calculate_and_log_population_fitness()
+
+            self.open_pool(ncpu=min(self.population_size, self.ncpu))
+            if self.calc_contrib:
+                # self.close_pool()
+                timed(get_atom_contribution.calculate_and_add_to_db_atom_contribution)(db_fname=self.out_dbname,
+                                                                                population_replicas=self.current_replicas_populations,
+                                                                                ncpu=self.ncpu, config=self.config,
+                                                                                plif_protein_fname=self.plif_protein_fname,
+                                                                                pool=self.pool,
+                                                                                dock_scoring=self.dock_scoring)
+                # self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+                timed(self.assign_atom_contribution())
+        finally:
+            pass
+            # self.close_pool()
+            # if self.pool._state not in (mp_pool.CLOSE, mp_pool.TERMINATE):
+            #     self.pool.close()
+            #     self.pool.join()
+
+    def run(self, rescore_only=False, **kwargs):
+        """
+        :param rescore_only: bool
+        :param kwargs:
+        :return:
+        """
+        self.open_pool(ncpu=min(self.population_size, self.ncpu * 10))  # IO bounded
+
+        # self.sigmoid_param_dict = dynamic_fitness.update_dynamic_gene_fitness(db_fname=self.out_dbname,
+        #                                                                               ncpu=self.ncpu,
+        #                                                                               sigmoid_param_dict=self.sigmoid_param_dict,
+        #                                                                               terms=self.terms,
+        #                                                                               plif_cutoff=self.plif_cutoff,
+        #                                                                               fitness_chromosome_function=self.fitness_chromosome_function,
+        #                                                                               max_rmsd=self.max_rmsd,
+        #                                                                               terms_to_minimize=self.terms_to_minimize,
+        #                                                                               terms_to_maximize=self.terms_to_maximize,
+        #                                                                               iteration=self.n_iteration,
+        #                                                                               update_db=True, pool=self.pool,
+        #                                                                               molids=molids)
+        self.sigmoid_param_dict = dynamic_fitness.get_sigmoid_param_dict(db_fname=self.out_dbname,
+                                                                         terms=self.terms,
+                                                                         cutoff_dict=self.cutoff_dict,
+                                                                         terms_maximize=self.terms_to_maximize,
+                                                                         terms_minimize=self.terms_to_minimize)
+
+        try:
+            if self.n_iteration is None:
+                # TODO rewrite
+                # 1) smi - get r
+                # input format
+                # smi:
+                # #1 more chose subset, convert to mol
+                # #2 less dupl
+                # #3 1 - mutation - generate +1000
+                # return list of mols
+                # save to db, read db, fill by all mols + random sample replacement=True for the rest free
+                # sdf
+                # only dupl not mutate
+                self.n_iteration = 0
+                # add mutation columns
+                # self.__add_db_columns()
+                self.__create_first_generation(max_attempt=2,
+                                               rescore_only=rescore_only, **kwargs)
+                logging.info(f'initial Iteration {self.n_iteration} created')
+                # self.pool.close()
+                # self.pool.join()
+                # _POOL = None
+
+            elif self.n_iteration == 0:
+                logging.info(f'Restart initial iteration from Iteration {self.n_iteration}')
+                self.make_docking()
+                self.__create_first_generation(restart=True, max_attempt=2,
+                                               rescore_only=rescore_only, **kwargs)
+                logging.info(f'initial Iteration {self.n_iteration} created')
+                # self.pool.close()
+                # self.pool.join()
+                # _POOL = None
+
+            for self.n_iteration in range(self.n_iteration + 1, self.generations + 1):
+                # self.pool = get_pool(ncpu=self.ncpu)
+                s = time.time()
+                logging.info(f'Start Iteration {self.n_iteration} ')
+                self.create_next_generation(**kwargs)
+                logging.info(f'Iteration {self.n_iteration} has been completed in {round(time.time() - s, 1)} s')
+                if self.stop_if_converged and (
+                        (self.convergence_method == 'duplication' and self.duplication_mol_rate_iter_count >= 5)
+                        or (self.convergence_method == 'improvement' and self.duplication_mol_rate_iter_count >= 10)):
+                    logging.warning('Run has converged. The stop_if_converged argument is used and '
+                                    f'the convergence rate condition has exceed {self.duplication_mol_rate_iter_count} iterations. '
+                                    f'Method: {self.convergence_method}. '
+                                    f'Threshold duplication molecules rate value: {self.convergence_rate}.'
+                                    f'Last duplication molecules rate: {self.current_duplication_mol_iter_rate}. '
+                                    f'Best score: {self.best_dock_score}. '
+                                    f'Stop run after {self.n_iteration} iterations')
+                    break
+                # self.pool.close()
+                # self.pool.join()
+                # _POOL = None
+
+        finally:
+            if self.pool and self.pool._state not in (mp_pool.CLOSE, mp_pool.TERMINATE):
+                self.pool.close()
+                self.pool.join()
+                # _POOL = None
+
+    def __update_not_docked_mols(self, conn):
+        # TODO save population and chromosome position? not randomly search but by coordinates in chromosome
+        cur = conn.cursor()
+        smi_failed_docking = list(chain.from_iterable(cur.execute(
+            f"SELECT smi FROM mols WHERE iteration = {self.n_iteration} AND docking_score IS NULL")))
+        cur.close()
+        if smi_failed_docking:
+            logging.warning(f'Warning. There are molecules which cannot be docked: '
+                            f'{", ".join(smi_failed_docking)} from the Iteration {self.n_iteration} '
+                            f'It will be replaced by random mols from the current population.\n')
+            for population in self.current_replicas_populations:
+                for idx, chromosome in enumerate(population.chromosomes):
+                    if chromosome.GetProp('__smi') in smi_failed_docking:
+                        random_dupl_mol_idx = idx
+                        while random_dupl_mol_idx == idx:
+                            random_idx = self.random_object.randrange(len(population.chromosomes))
+                            if population.chromosomes[random_dupl_mol_idx].GetProp('__smi') not in smi_failed_docking:
+                                random_dupl_mol_idx = random_idx
+
+
+                        population.chromosomes[idx] = Chem.Mol(population.chromosomes[random_dupl_mol_idx])
+        cur.close()
+
+    def best_population(self):
+        """Return the chromosome with the best fitness in the current
+        generation.
+        """
+        best = self.rank_populations()[0]
+        return best.fitness, best.chromosomes
+
+    def get_best_dock_score(self):
+        best_dock_score = None
+        op = 'MAX' if self.dock_scoring == 'gnina' else 'MIN'
+        with sqlite3.connect(self.out_dbname) as conn:
+            cur = conn.cursor()
+            res = cur.execute(f"SELECT {op}(docking_score) FROM mols WHERE (mol_fitness is NULL) or (mol_fitness > 1e-08);").fetchall()[0]
+            if res and res[0]:
+                best_dock_score = float(res[0])
+        return best_dock_score
+
+    def get_topN_best_dock_smi(self, N, filt_mol_fitness=False):
+        order = 'DESC' if self.dock_scoring == 'gnina' else 'ASC'
+        filter = 'mol_fitness > 1e-08 AND docking_score IS NOT NULL' if filt_mol_fitness else 'docking_score IS NOT NULL'
+        with sqlite3.connect(self.out_dbname) as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT smi FROM mols WHERE {filter} ORDER BY docking_score {order} LIMIT ?;",
+                (N,))
+            rows = cur.fetchall()
+        return rows
+
+    def last_generation(self):
+        """Return members of the last generation as a generator function."""
+        return ((member.fitness, member.chromosomes) for member
+                in self.current_replicas_populations)
+
+    def mols_from_last_generation(self):
+        return [mol for member in self.current_replicas_populations for mol in member.chromosomes]
+
+
+class Population(object):
+    """ Population class that encapsulates a Population's fitness and solution
+    representation.
+    """
+
+    def __init__(self, molecules_list, n):
+        """
+        Initialise the Population.
+        :param molecules_list
+        :param n: numeric id of a population
+        """
+        self.n = n
+        self.chromosomes = molecules_list
+        self.fitness = 0  # TODO NONE?
+        self.mutation = []  # list of the tuples (mutate_index, mutated_mol)
+        self.idx_to_mutate = []  # list of the tuples (to_mutate_mol_index)
+        self.idx_to_crossover = []  # list of the tuples (to_crossover_mol_index)
+        self.best_mol = None
+        self.best_mol_idx = None
+        self.best_mol_set = set()
+        self.best_dock_score = None
+
+    def __repr__(self):
+        """Return initialised Population representation in human-readable format
+        """
+        return repr((self.fitness, self.chromosomes))
+
+
+def logistic_func(x, k, midpoint):
+    """
+    sigmoid activation function
+    :param x:
+    :param k:
+    :param midpoint:
+    :param not_return_zero:
+    :return: sigmoid(x)
+    """
+    y = round(1 / (1 + math.exp(-k * (x - midpoint))), 3)
+    return y
+
+
+# def get_optimal_curve_rate(x_worst, x_best, midpoint, max_activation_value=0.9):
+#     # Initial guess for parameter k (curve rate) by  L and x0 (midpoint)
+#     logging.debug(x_worst, x_best, midpoint)
+#     x_data = np.array([x_worst, x_best])
+#     y_data = np.array([0, max_activation_value])
+#     # Fit sigmoid function to the data
+#     func = partial(logistic_func, midpoint=midpoint)
+#     print(midpoint, x_data, y_data)
+#     params, covariance = curve_fit(f=func, xdata=x_data, ydata=y_data, maxfev=100000)
+#     return params[0]
+
+
+def fitness_gene(terms, sigmoid_param_dict, terms_to_minimize,
+                 terms_to_maximize, cutoff_dict, plif_map):
+    """
+    fitness value for each gene
+    :param cutoff_dict:
+    :param sigmoid_param_dict:
+    :param terms:
+    :param terms_to_minimize:
+    :param terms_to_maximize:
+    :return:
+    """
+
+    # docking sc  from 0 to 1
+    # sigmoid - -10 threshold ~ 1 0.9
+    # 0.5 -6-7, 9 to 1
+    # logP, mw.tpsa,sp3 dm, rtb
+    # mw < 400 g_score = 1, up to 500 from 1 to 0, from 500 - 0
+    # median threshold get from cache table
+    # logp 3, 3-4, from 4
+    # rtb 7, 7-10, > 10 (11) - 0
+    # tpsa <120, -140, >140
+    # scp3 >0.3 =1, 0.3-0.2 , >0.2 =0
+    #
+    # multiply -> mol_fitness
+    # maximaze
+    # square root -> geom mean
+    # terms = ['docking_score', 'mw', 'logp', 'rtb', 'tpsa', 'fcsp3_bm']
+    # terms = ['docking_score', 'mw', 'logp', 'rtb', 'tpsa']
+    # cur = conn.cursor()
+    # terms = list(cur.execute(f"SELECT {', '.join(terms)} FROM mols WHERE id = '{gene.GetProp('_Name')}'"))[0]
+    # print(terms, gene.GetProp('_Name'))
+    #
+    #
+    # docking_score_scaled = logistic_func(terms[0], k=sigmoid_param_dict['curve_rate'][terms[0]],
+    #                             midpoint=sigmoid_param_dict['midpoint'][terms[0]], not_return_zero=True)
+    # # 400 -500
+    # mw_scaled = logistic_func(terms[1], k=sigmoid_param_dict['curve_rate'][terms[1]],
+    #                             midpoint=sigmoid_param_dict['midpoint'][terms[1]],
+    #                             not_return_zero=True)
+    # # 3-4
+    # logP_scaled = logistic_func(terms[2], k=sigmoid_param_dict['curve_rate'][terms[2]],
+    #                             midpoint=sigmoid_param_dict['midpoint'][terms[2]],
+    #                             not_return_zero=True)
+    # # 7-10
+    # RTB_scaled = logistic_func(terms[3], k=sigmoid_param_dict['curve_rate'][terms[3]],
+    #                             midpoint=sigmoid_param_dict['midpoint'][terms[3]],
+    #                            not_return_zero=True)
+    # # 120-140
+    # tpsa_scaled = logistic_func(terms[4], k=sigmoid_param_dict['curve_rate'][terms[4]],
+    #                             midpoint=sigmoid_param_dict['midpoint'][terms[4]],
+    #                             not_return_zero=True)
+    # # 0.3-0.2
+    # fcsp3_bm_scaled = logistic_func(terms[5], k=100, midpoint=0.25)
+
+    values_scaled = []
+    # logging.debug(f'{terms}, {sigmoid_param_dict} '
+    #               f'{terms_to_minimize}< '
+    #               f'{terms_to_maximize}> '
+    #               f'{cutoff_dict}')
+
+    for term_key, value in terms.items():
+        if cutoff_dict and term_key in cutoff_dict.keys():
+            if term_key in terms_to_minimize and round(value, 1) > cutoff_dict[term_key]:
+                return 1e-08
+            if term_key in terms_to_maximize and round(value, 1) < cutoff_dict[term_key]:
+                return 1e-08
+
+        # if term_key == 'docking_score':
+        # value_scaled = max(piecewise_asym_sigmoid(s=value,
+        #                 mu1=sigmoid_param_dict['docking_score']['mu1'],
+        #                 mu2=sigmoid_param_dict['docking_score']['mu2'],
+        #                 tau1=sigmoid_param_dict['docking_score']['tau1'],
+        #                 tau2=sigmoid_param_dict['docking_score']['tau2'],
+        #                 score_best=sigmoid_param_dict['docking_score']['score_best'],
+        #                 score_node=sigmoid_param_dict['docking_score']['score_node'],
+        #                 score_worst=sigmoid_param_dict['docking_score']['score_worst'],
+        #                 sign=sigmoid_param_dict['docking_score']['sign']),  0.0000001)
+        # else:
+        if term_key == 'plif_sim':
+            value_scaled = dynamic_fitness.scale_plif_sim(x=value, plif_map=plif_map)
+            # value_scaled = dynamic_fitness.scale_plif(x=value, plif_map=plif_map, k=3)
+        else:
+            value_scaled = max(logistic_func(value,
+                                             k=sigmoid_param_dict[term_key]['curve_rate'],
+                                             midpoint=sigmoid_param_dict[term_key]['midpoint']), 1e-07)
+        values_scaled.append(value_scaled)
+
+    fitness = pow(math.prod(values_scaled), 1 / len(values_scaled))
+    logging.debug(f'Mol Fitness for a mol:{round(fitness, 3)}, {values_scaled} {terms}')
+
+    return fitness
+
+
+def fitness_func(chromosomes):
+    """
+    fitness value for replicas_populations
+    :param chromosomes: list of mol object with __mol_fitness attribute
+    :return: float
+    """
+
+    # sum or multiply
+    # diversity for each replicas_populations
+    # fitness = median(chromosomes)*diversity(chromosome)
+    # docking sigmoid (vary form)
+    # articles multiply or sum
+    # square(median(genes_fitness) * median( 1 - pair_tanimoto))
+    # save gene_fitness to mol_to_mutate_withHs.__g_fitness and to db
+    # multiply, square
+
+    # median_fitness_genes = np.median([float(i.GetProp('_mol_fitness)) for i in chromosomes])
+    mean_fitness_genes = np.mean([i.GetDoubleProp('_mol_fitness') for i in chromosomes])
+    # median_diversity = calc_median_diversity(chromosomes)
+
+    # return round(pow(mean_fitness_genes*mean_fitness_genes * median_diversity, 1/3), 3)
+    return round(mean_fitness_genes, 3)
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Fragment mutation within binding pocket with Autodock Vina.',
+                                     formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+
+    parser.add_argument('-i', '--input_frags', metavar='FILENAME', required=False, type=filepath_type,
+                        help='SMILES file with input fragments or SDF file with 3D coordinates of pre-aligned input '
+                             'fragments (e.g. from PDB complexes). '
+                             'If SDF contain <protected_user_ids> field (comma-separated 1-based indices) '
+                             'these atoms will be protected from mutation. This argument can be omitted if an existed '
+                             'output DB is specified, then docking will be continued from the last successful '
+                             'iteration. Optional.')
+    parser.add_argument('-o', '--output', metavar='FILENAME', required=True, type=filepath_type,
+                        help='SQLite DB with docking results. If an existed DB was supplied input fragments will be '
+                             'ignored if any and the program will continue docking from the last successful iteration.')
+    parser.add_argument('--hostfile', metavar='FILENAME', required=False, type=str, default=None,
+                        help='text file with addresses of nodes of dask SSH cluster. The most typical, it can be '
+                             'passed as $PBS_NODEFILE variable from inside a PBS script. The first line in this file '
+                             'will be the address of the scheduler running on the standard port 8786. If omitted, '
+                             'calculations will run on a single machine as usual.')
+    parser.add_argument('--log', metavar='FILENAME', required=False, type=str, default=None,
+                        help='log file to collect progress and debug messages. If omitted, the log file with the same '
+                             'name as output DB will be created.')
+    parser.add_argument('--prefix', metavar='STRING', required=False, type=str, default=None,
+                        help='prefix which will be added to all names. This might be useful if multiple runs are made '
+                             'which will be analyzed together.')
+    parser.add_argument('-c', '--ncpu', default=len(os.sched_getaffinity(0)), type=cpu_type,
+                        help='number of cpus.')
+    parser.add_argument('--seed', default=None, type=int,
+                        help='Seed for Random class')
+
+    parser1 = parser.add_argument_group('CReM parameters')
+    parser1.add_argument('-d', '--db', metavar='fragments.db', required=False, type=filepath_type, default=None,
+                         help='SQLite DB with fragment replacements.')
+    parser1.add_argument('-r', '--radius', default=3, type=int,
+                         help='context radius for replacement.')
+    parser1.add_argument('--min_freq', default=0, type=int,
+                         help='the frequency of occurrence of the fragment in the source database.')
+    parser1.add_argument('--replace_cycles', action='store_true', default=False,
+                         help='looking for replacement of a fragment containing cycles irrespectively of the fragment size.')
+    parser1.add_argument('--max_size', default=None, type=int,
+                         help='maximum number of heavy atoms in a fragment to replace.'
+                              'By default, calculate automatically based on docking score.'
+                              'The user preset value will be ignored for the molecules with no replacements with such parameters.')
+    parser1.add_argument('--max_inc', default=None, type=int,
+                         help='maximum change of a number of heavy atoms in replacing fragments to a number of heavy atoms in replaced one.'
+                              'By default, calculate automatically based on MW.'
+                              'The user preset value will be ignored for the molecules with no replacements with such parameters.')
+    parser1.add_argument('--min_inc', default=None, type=int,
+                         help='default minimum change of a number of heavy atoms in replacing fragments to a number of heavy atoms in'
+                              'replaced one. Negative value means that the replacing fragments would be smaller than the replaced'
+                              'one on a specified number of heavy atoms. '
+                              'By default, calculate automatically based on MW.'
+                              'The user preset value will be ignored for the molecules with no replacements with such parameters.')
+
+    parser2 = parser.add_argument_group('Genetic parameters')
+    parser2.add_argument('--n_iteration', type=int, default=5, required=False,
+                         help='Number of generations to evolve.'
+                              'If you want to continue from the previous last iteration (out db argument should be the '
+                              'same as previous run) set the total number of generations you want to perform')
+    parser.add_argument('--population_size', type=int, default=20, required=False,
+                        help='Size of a replicas_populations')
+    parser2.add_argument('--population_replicas', type=int, default=1, choices=[1], required=False,
+                         help='Number of replicas populations. Multiple populations are no longer supported.')
+    parser2.add_argument('--mutation_rate', type=float, default=0.7, required=False,
+                         help='Rate of mutation operation')
+    parser2.add_argument('--elitism', action='store_true', default=False,
+                         help='Conserve the best fitted molecule to the new replicas_populations')
+    # parser.add_argument('--gene_len', type=int, default=20, required=False,
+    #                     help='Mutation: maximum length of each gene')
+    parser2.add_argument('--minimize_fitness', action='store_true', default=False,
+                         help='To minimize fitness. Default: to maximise')
+    parser2.add_argument('--max_lifetime', default=20, type=int,
+                         help='To prevent population stagnation restart molecule to the initial molecule '
+                              'if molecule stays for 20 generations in a row.')
+    parser2.add_argument('--mode', default='parallel', choices=['parallel', 'survival'],
+                         help='GenCrem optimization mode')
+    parser2.add_argument('--norm_func', default='softmax', choices=['softmax', 'piecewise'],
+                         help='GenCrem fitness normalization function')
+    parser2.add_argument('--stop_if_converged', action='store_true', default=False,
+                         help='Stop run when rate of duplicated mols >= 0.85 (this value can be changed via )'
+                              'for the last 5 iterations, '
+                              'which mean that algorithm already explored local space '
+                              'and cannot find more new solutions')
+    parser2.add_argument('--convergence_rate', default=0.85, type=float,
+                         help='Stop run if --stop_if_converged argument is used '
+                              'and rate of duplicated molecules >= --convergence_rate value '
+                              'for the 5 last iterations')
+    parser2.add_argument('--convergence_method', default='duplication', type=str,
+                         choices=['duplication', 'improvement'],
+                         help='Stop run if --stop_if_converged argument is used.'
+                              'duplication method: stop if for the 5 last iterations the duplicates rate'
+                              ' in the population higher than --convergence_rate argument value.'
+                              'Improvement method: Stop if for the last 5 iterations no improvment of docking score were shown.')
+
+    parser.add_argument('--no_duplicates', action='store_true', default=False,
+                        help='Do not allow generating duplicates candidates which were already generated')
+    parser.add_argument('--no_contrib', action='store_true', default=False,
+                        help='Do not use atom contribution')
+
+    parser3 = parser.add_argument_group('Additional molecule parameters')
+    parser3.add_argument('--rmsd', type=float, default=None, required=False,
+                         help='maximum allowed RMSD value relative to a compound to pass on the next iteration. By default, no filtration')
+    parser3.add_argument('--mw', default=450, type=float,
+                         help='maximum ligand molecular weight to pass on the next iteration.')
+    parser3.add_argument('--rtb', type=int, default=5, required=False,
+                         help='maximum allowed number of rotatable bonds in a compound.')
+    parser3.add_argument('--logp', type=float, default=4, required=False,
+                         help='maximum allowed logP of a compound.')
+    parser3.add_argument('--tpsa', type=float, default=120, required=False,
+                         help='maximum allowed TPSA of a compound.')
+    parser3.add_argument('--plif', default=None, required=False, nargs='*', type=arg_types.str_lower_type,
+                         help='list of protein-ligand interactions compatible with ProLIF. Dot-separated names of each '
+                              'interaction which should be observed for a ligand. Derive '
+                              'these names from a reference ligand. Example: ASP115.HBDonor or ARG34.A.Hydrophobic. '
+                              'Choose interaction type from '
+                              '[Hydrophobic, HBDonor, HBAcceptor, Anionic, Cationic, CationPi, PiCation,'
+                              ' FaceToFace, EdgeToFace, MetalAcceptor]')
+    parser3.add_argument('--plif_cutoff', metavar='NUMERIC', default=1, required=False,
+                         type=arg_types.similarity_value_type,
+                         help='cutoff of Tversky similarity, value between 0 and 1.')
+    parser3.add_argument('--plif_map', metavar='scaled values for each plif similarity value'
+                                               '0 contacts, 1 contact ... any Nth contacts',
+                         default=None, required=False, type=float,
+                         nargs='*', help='Example: 0 0.5 0.9 1')
+    parser4 = parser.add_argument_group('Easydock parameters')
+    parser4.add_argument('--no_tautomerization', action='store_true', default=False,
+                         help='disable tautomerization of molecules during protonation (applicable to chemaxon only).')
+    parser4.add_argument('--no_redock', action='store_true', default=False,
+                         help='Do not run redocking for input sdf conformation. Use input conformation')
+    parser4.add_argument('--protonation', default=None, required=False,
+                         # choices=['chemaxon', 'pkasolver', 'molgpka'],
+                         help='choose a protonation program supported by EasyDock.')
+    parser4.add_argument('--protein_h', metavar='protein.pdb', required=False, type=filepath_type,
+                         help='PDB file with the same protein as for docking, but it should have all hydrogens explicit.'
+                              'Required for PLIF detection.')
+    parser4.add_argument('--program', metavar='STRING', default='vina',
+                         required=False, choices=['vina', 'qvina', 'vina-gpu', 'gnina'],
+                         help='name of a docking program. Choices: vina (default), gnina.')
+    # parser4.add_argument('--maximize_docking',  action='store_true', default=False,
+    #                      help='Maximize docking (exp. if Gnina CNN docking is used). Default: False')
+    parser4.add_argument('--config', metavar='FILENAME', required=False,
+                         help='YAML file with parameters used by docking program.\n'
+                              'vina.yml\n'
+                              'protein: path to pdbqt file with a protein\n'
+                              'protein_setup: path to a text file with coordinates of a binding site\n'
+                              'exhaustiveness: 8\n'
+                              'n_poses: 10\n'
+                              'seed: -1\n'
+                              'gnina.yml\n')
+
+    args = parser.parse_args()
+
+    if not args.log:
+        args.log = os.path.splitext(os.path.abspath(args.output))[0] + '.log'
+
+    logging.basicConfig(encoding='utf-8', level=logging.DEBUG, datefmt='%Y-%m-%d %H:%M:%S',
+                        format='[%(asctime)s  - %(name)s - %(levelname)s: %(message)s',
+                        handlers=[logging.FileHandler(args.log),
+                                  logging.StreamHandler()])
+    RDLogger.DisableLog('rdApp.*')
+
+    if os.path.isfile(args.output):
+        logging.info('Output db is already existed')
+        args_dict, tmpfiles = eadb.restore_setup_from_db(args.output)
+        # this will ignore stored values of those args which were supplied via command line;
+        # allowed command line args have precedence over stored ones, others will be ignored
+        supplied_args = get_supplied_args(parser)
+        # allow update of only given arguments
+        supplied_args = tuple(arg for arg in supplied_args if arg in ['output', 'db',
+                                                                      'hostfile', 'ncpu',
+                                                                      'n_iteration'])
+        for arg in supplied_args:
+            del args_dict[arg]
+        args.__dict__.update(args_dict)
+        if args.population_replicas != 1:
+            raise ValueError('Multiple populations per run are no longer supported. '
+                             'Stored population_replicas value must be 1.')
+        iteration = database.get_last_iter_from_db(args.output)
+        if iteration is None:
+            raise IOError("The last iteration could not be retrieved from the database. Please check it.")
+        # make_docking = True
+        logging.info(f'Start iteration from Iteration {iteration - 1} ')
+
+    else:
+        database.create_db(args.output, args, args_to_save=['protein_h'])
+        database.add_genetic_columns(args.output)
+        # make_docking = database.insert_starting_structures_to_db(args.input_frags, args.output, args.prefix)
+        iteration = None
+
+    # if (args.plif is not None and
+    if args.protein_h is None or not os.path.isfile(args.protein_h):
+        raise FileNotFoundError('PLIF pattern was specified but the protein file is missing or was not supplied. '
+                                'Calculation was aborted.')
+    if args.plif is not None and args.plif_map is not None:
+        assert len(args.plif)+1 == len(args.plif_map), ('PLIF pattern was specified and specific plif scale map was provided but the number of scaled values '
+                                                          f'is less then number of possible plifs similarities values: {len(args.plif)+1}')
+
+    if args.hostfile is not None:
+        from dask.distributed import Client
+
+        with open(args.hostfile) as f:
+            hosts = [line.strip() for line in f]
+        dask_client = Client(hosts[0] + ':8786', connection_limit=2048)
+    else:
+        dask_client = None
+
+    if args.program == 'vina':
+        from easydock.vina_dock import mol_dock, pred_dock_time
+    elif args.program == 'gnina':
+        from easydock.gnina_dock import mol_dock
+        from easydock.vina_dock import pred_dock_time
+    elif args.program == 'vina-gpu':
+        from easydock.vinagpu_dock import mol_dock
+        from easydock.vina_dock import pred_dock_time
+    elif args.program == 'qvina':
+        from easydock.qvina_dock import mol_dock
+        from easydock.vina_dock import pred_dock_time
+    else:
+        raise ValueError(f'Incorrect docking program argument was supplied: {args.program}')
+
+    # try:
+    g = GeneticAlgorithm(source_fname=args.input_frags, out_dbname=args.output,
+                         tautomerization=not args.no_tautomerization,
+                         generations=args.n_iteration,
+                         mol_dock_func=mol_dock, priority_func=pred_dock_time,
+                         config=args.config, population_replicas=args.population_replicas,
+                         elitism=args.elitism,
+                         mutation_rate=args.mutation_rate,
+                         crem_dbname=args.db,
+                         maximise_fitness=not args.minimize_fitness,
+                         population_size=args.population_size,
+                         max_mw=args.mw, max_rmsd=args.rmsd, max_rtb=args.rtb,
+                         max_logp=args.logp, max_tpsa=args.tpsa,
+                         verbose=True,
+                         ncpu=args.ncpu,
+                         seed=args.seed, prefix=args.prefix,
+                         protonation=args.protonation,
+                         dask_client=dask_client,
+                         plif_list=args.plif,
+                         plif_sim_map=args.plif_map,
+                         protein_h=args.protein_h,
+                         plif_cutoff=args.plif_cutoff,
+                         dock_program=args.program,
+                         fitness_chromosome_function=fitness_gene,
+                         fitness_population_function=fitness_func,
+                         return_duplicates=not args.no_duplicates,
+                         max_lifetime=args.max_lifetime,
+                         gen_mode=args.mode,
+                         no_contrib=args.no_contrib,
+                         norm_func=args.norm_func,
+                         stop_if_converged=args.stop_if_converged,
+                         convergence_rate=args.convergence_rate,
+                         convergence_method=args.convergence_method,
+                         )
+
+    # gen_params = dict(vars(g))
+    # for rm_atrr in ['dask_client', 'smi_uniq_pool_per_population', 'db_access', 'random_object',
+    #                 'n_mol', 'fitness_population_function', 'fitness_chromosome_function']:
+    #     del gen_params[rm_atrr]
+    #
+    # database.add_genetic_columns(args.output)
+    # database.save_genetic_params(fname=args.output, param=yaml.dump(gen_params))
+
+    if iteration is not None:
+        if iteration != 1:
+            # make func set attr?
+            g.n_iteration = iteration - 1
+            g.restore_population_from_db()
+        else:
+            g.n_iteration = 0
+
+    attr = dict(vars(g))
+    logging.info(f'Setting {attr}\n')
+
+    s = time.time()
+
+    try:
+        g.run(rescore_only=args.no_redock, radius=args.radius, min_freq=args.min_freq,
+          replace_cycles=args.replace_cycles,
+          max_inc=args.max_inc, min_inc=args.min_inc,
+          max_size=args.max_size)
+
+        logging.debug(f'Finish {g.n_iteration} in {round(time.time() - s, 3)} s. \n'
+                  f'Final best docking score ({g.dock_scoring}): {g.get_best_dock_score()}')
+    finally:
+        logging.debug(f'Finish {g.n_iteration} in {round(time.time() - s, 3)} s')
+
+    # except Exception as e:
+    #     logging.debug(f'Got critical Exception: {e}.\n Finish {g.n_iteration} in {round(time.time() - s, 3)} s')
+
+    # except Exception as e:
+    #     logging.exception(e, stack_info=True)
+
+    # finally:
+    #     if 'g' in locals().keys():
+    #         iteration = g.n_iteration
+    #         logging.info(f'Nmol: {g.n_mol}\n')
+    #         if len(g.replicas_populations) > 0:
+    #             logging.info(f'Fitness: {g.replicas_populations[0].fitness}\n')
+    #     else:
+    #         iteration = 0
+    #
+    #     logging.info(f'{iteration} iterations were completed.')
+
+
+if __name__ == '__main__':
+    main()
