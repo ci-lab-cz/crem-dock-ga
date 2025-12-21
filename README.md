@@ -1,5 +1,17 @@
 # GenCReM: molecule optimization, scaffold decoration, de novo generation guided by explainable docking
 
+## Table Of Contents
+- [Features](#features)
+- [Installation](#installation)
+- [Usage](#usage)
+  - [Quick Start](#quick-start)
+- [Advanced Features](#advanced-features)
+  -[Protein-ligand interaction fingerprints (ProLIF) generation](#protein-ligand-interaction-fingerprints-prolif-generation)
+  -[Preserve the substructure/scaffold of the input molecule](#preserve-the-substructurescaffold-of-the-input-molecule)
+  -[Preliminary stop mode](#preliminary-stop-mode)
+  -[Maximum lifetime of a molecule](#maximum-lifetime-of-a-molecule)
+-[References](#references)
+
 ## Features
 - Based on a genetic algorithm (GA)
 - Uses the CReM[1] engine to generate feasible, synthetically accessible molecules
@@ -8,10 +20,11 @@
 - Indirectly controls synthetic accessibility via CReM parameters  
 - Explores chemical space guided by explainable docking preserving well-fitted 3D fragments while modifying suboptimal atoms, allowing the algorithm to converge faster than regular procedure
 
-## Dependencies
-* **Python (>=3.11)**
 
 ## Installation
+
+**Dependencies**
+* **Python (>=3.11)**
 ```
 conda env create --file environment.yaml
 conda activate gencrem
@@ -131,7 +144,7 @@ Easydock parameters:
                         protein_setup: path to a text file with binding-site coordinates. (default: None)
 ```
 
-## Quick Start
+### Quick Start
 ```
 gencrem.py -i example/2btr_A_ligand_protected_atoms.sdf -o output.db \
   -d chembl33_f5.db --protein_h example/2btr_A_H.pdb \
@@ -157,7 +170,6 @@ To force GenCReM to preserve important contacts, use additional arguments:
 ```
 
 ### Preserve the substructure/scaffold of the input molecule
-> [!NOTE] 
 - Input SDF should not contain hydrogens, or hydrogens should be listed after heavy atoms; otherwise protected IDs can be broken and will not be correctly transferred to child molecules.
 - List atom indices to protect as a `protected_user_ids` property in the SDF file for each molecule (see `example/2btr_A_ligand_protected_atoms.sdf`).
 - Indices of preserved atoms should start from 1.
@@ -167,7 +179,9 @@ To force GenCReM to preserve important contacts, use additional arguments:
 3,4,5,6,7,8,19
 ```
 
-### Early stop when no new molecules are found for the last N iterations (5 by default), which means the algorithm has already explored local space and cannot find more new solutions
+### Preliminary stop mode
+
+Early stop when no new molecules are found for the last N iterations (5 by default), which means the algorithm has already explored local space and cannot find more new solutions
 ```
 --stop_if_converged - to use preliminary stop mode
 ```
@@ -189,3 +203,5 @@ Reset a molecule to a random initial seed molecule if it has not improved for `-
 
 ## References
 1) Polishchuk, P., CReM: Chemically reasonable mutations framework for structure generation, Journal of Cheminformatics, 2020, 12, 1, 1-18.
+
+[Return to the TOC](#table-of-contents)
