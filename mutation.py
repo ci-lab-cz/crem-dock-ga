@@ -219,8 +219,8 @@ def mutate_replicas_populations(db_fname,
     logging.info(f'Iteration {n_iteration} '
                  f'duplicated_mol_rate: {duplicated_mol_rate} ')
 
-    cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'protected_user_canon_ids',
-            'protected_fragment', 'parent_original_id']
+    cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'nchiral',
+            'protected_user_canon_ids', 'protected_fragment', 'parent_original_id']
     eadb.insert_db(db_fname=db_fname, data=prepared_data_to_db_list_new, cols=cols)
     logging.debug(f'fill new_replicas_population iteration finished:{n_iteration}')
 
@@ -459,6 +459,7 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
     max_rtb = physchem_range_dict['max_rtb_plus_range']
     max_logp = physchem_range_dict['max_logp_plus_range']
     max_tpsa = physchem_range_dict['max_tpsa_plus_range']
+    max_nchiral = physchem_range_dict['max_nchiral_plus_range']
     # else:
     # max_mw, max_rtb, max_logp, max_tpsa = None, None, None, None
 
@@ -478,7 +479,7 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
                                        sample_func=sample_func,
                                        ncores=ncores,
                                        max_mw=max_mw, max_rtb=max_rtb,
-                                       max_logp=max_logp, max_tpsa=max_tpsa,
+                                       max_logp=max_logp, max_tpsa=max_tpsa, max_nchiral=max_nchiral,
                                        protected_user_ids=protected_user_ids,
                                        smi_uniq_set=smi_uniq_set, #random_obj=random_obj,
                                        **kwargs)
@@ -510,7 +511,8 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
                 data_to_insert_mol = run_with_timeout(timed(database.prep_data_for_insert, parent_smi),
                                                       kwargs={'maxIsomers':1,
                 'max_mw':max_mw, 'max_rtb':max_rtb, 'max_logp':max_logp,
-                'max_tpsa':max_tpsa, 'prefix':prefix, 'parent_mol': mol_to_mutate_withHs,
+                'max_tpsa':max_tpsa, 'max_nchiral':max_nchiral, 'prefix':prefix,
+                'parent_mol': mol_to_mutate_withHs,
                 'mol':mutated_mol, 'n':0, 'iteration':n_iteration}, timeout=5)
             except TimeoutError:
                 logging.debug(f"Stereoisomer generation timed out! mol: {parent_smi}")
@@ -941,6 +943,7 @@ def __run_prolif_guided_mutations(replicas_populations, protein_prolif_pdb, pool
     max_rtb = physchem_range_dict['max_rtb_plus_range']
     max_logp = physchem_range_dict['max_logp_plus_range']
     max_tpsa = physchem_range_dict['max_tpsa_plus_range']
+    max_nchiral = physchem_range_dict['max_nchiral_plus_range']
     # logging.warning(f"{replicas_populations[0].best_mol.GetProp('_Name')} "
     #                 f"{replicas_populations[0].best_mol_idx}")
 
@@ -971,7 +974,7 @@ def __run_prolif_guided_mutations(replicas_populations, protein_prolif_pdb, pool
 
             try:
                 for d in pool.starmap(partial(database.prep_data_for_insert, iteration=n_iteration, max_rtb=max_rtb, max_mw=max_mw,
-                                           max_logp=max_logp, max_tpsa=max_tpsa, maxIsomers=1, prefix=None),
+                                           max_logp=max_logp, max_tpsa=max_tpsa, max_nchiral=max_nchiral, maxIsomers=1, prefix=None),
                                       supply_parent_child_mols(mutated_res_dict)):
                     data_to_insert_mol_list.extend(d)
             except Exception as e:
@@ -1137,7 +1140,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                        smi_uniq_set=set(),
                        tautomerization=False,
                        sample_func=None,
-                       max_mw=None, max_rtb=None, max_logp=None, max_tpsa=None,
+                       max_mw=None, max_rtb=None, max_logp=None, max_tpsa=None, max_nchiral=None,
                        # random_obj=None,
                        **kwargs):
     """
@@ -1284,10 +1287,11 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                 continue
 
             mutated_mol = mutated_res[1]
-            if max_mw or max_rtb or max_logp or max_tpsa:  # and all([i in physchem_range_dict.keys() for i in ['max_mw_plus_range', 'max_rtb_plus_range', 'max_logp_plus_range', 'max_tpsa_plus_range']]):
-                mol_mw, mol_rtb, mol_logp, mol_tpsa = database.calc_properties_for_filter(mutated_mol)
+            if max_mw or max_rtb or max_logp or max_tpsa or max_nchiral is not None:  # and all([i in physchem_range_dict.keys() for i in ['max_mw_plus_range', 'max_rtb_plus_range', 'max_logp_plus_range', 'max_tpsa_plus_range']]):
+                mol_mw, mol_rtb, mol_logp, mol_tpsa, mol_nchiral = database.calc_properties_for_filter(mutated_mol)
                 if ((mol_mw and mol_mw > max_mw) or (mol_rtb and mol_rtb > max_rtb)
-                        or (mol_logp and mol_logp > max_logp) or (mol_tpsa and mol_tpsa > max_tpsa)):
+                        or (mol_logp and mol_logp > max_logp) or (mol_tpsa and mol_tpsa > max_tpsa)
+                        or (mol_nchiral > max_nchiral)):
                     continue
 
             logging.debug(f'yield first mutated candidate for {parent_smi} in {round(time.time()-s,3)} s')
@@ -1339,10 +1343,11 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                 continue
 
             mutated_mol = mutated_res[1]
-            if max_mw or max_rtb or max_logp or max_tpsa:  # and all([i in physchem_range_dict.keys() for i in ['max_mw_plus_range', 'max_rtb_plus_range', 'max_logp_plus_range', 'max_tpsa_plus_range']]):
-                mol_mw, mol_rtb, mol_logp, mol_tpsa = database.calc_properties_for_filter(mutated_mol)
+            if max_mw or max_rtb or max_logp or max_tpsa or max_nchiral is not None:  # and all([i in physchem_range_dict.keys() for i in ['max_mw_plus_range', 'max_rtb_plus_range', 'max_logp_plus_range', 'max_tpsa_plus_range']]):
+                mol_mw, mol_rtb, mol_logp, mol_tpsa, mol_nchiral = database.calc_properties_for_filter(mutated_mol)
                 if ((mol_mw and mol_mw > max_mw) or (mol_rtb and mol_rtb > max_rtb)
-                        or (mol_logp and mol_logp > max_logp) or (mol_tpsa and mol_tpsa > max_tpsa)):
+                        or (mol_logp and mol_logp > max_logp) or (mol_tpsa and mol_tpsa > max_tpsa)
+                        or (mol_nchiral > max_nchiral)):
                     continue
             logging.debug(f'yield first cycle=True mutated candidate for {parent_smi} in {round(time.time() - s1, 3)} s')
             yield mutated_res[0], mutated_mol

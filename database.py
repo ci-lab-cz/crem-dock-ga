@@ -13,7 +13,7 @@ from rdkit import Chem
 from rdkit.Chem import QED
 from rdkit.Chem.Crippen import MolLogP
 from rdkit.Chem.Descriptors import MolWt
-from rdkit.Chem.rdMolDescriptors import CalcTPSA
+from rdkit.Chem.rdMolDescriptors import CalcTPSA, CalcNumAtomStereoCenters
 
 from auxiliary import calc_rtb
 from molecules import get_isomers, get_rmsd, get_rmsd_for_protected_part
@@ -46,6 +46,7 @@ def create_db(fname, args, args_to_save):
     cur.execute("ALTER TABLE mols ADD rtb INTEGER")
     cur.execute("ALTER TABLE mols ADD logp REAL")
     cur.execute("ALTER TABLE mols ADD tpsa REAL")
+    cur.execute("ALTER TABLE mols ADD nchiral INTEGER")
     cur.execute("ALTER TABLE mols ADD qed REAL")
     cur.execute("ALTER TABLE mols ADD rmsd REAL")
     cur.execute("ALTER TABLE mols ADD plif_sim REAL")
@@ -187,7 +188,7 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                 tmp = line.strip().split()
                 smi = Chem.CanonSmiles(tmp[0])
                 name = tmp[1] if len(tmp) > 1 else '000-' + str(i).zfill(6)
-                mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa = calc_properties(Chem.MolFromSmiles(smi))
+                mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa, mol_nchiral = calc_properties(Chem.MolFromSmiles(smi))
                 data.append((f'{prefix}-{name}' if prefix else name,
                              0,
                              smi,
@@ -195,8 +196,9 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                              mol_rtb,
                              mol_logp,
                              mol_qed,
-                             mol_tpsa))
-        cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa']
+                             mol_tpsa,
+                             mol_nchiral))
+        cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'nchiral']
     elif fname.lower().endswith('.sdf') or fname.lower().endswith('.mol'):
         make_docking = False
         for i, mol in enumerate(Chem.SDMolSupplier(fname, removeHs=False)):
@@ -212,7 +214,7 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                     protected_user_ids = [int(idx) - 1 for idx in mol.GetProp('protected_user_ids').split(',')]
                     protected_fragment_smiles = Chem.MolFragmentToSmiles(mol, protected_user_ids)
                     protected_user_canon_ids = ','.join(map(str, get_canon_for_atom_idx(mol, protected_user_ids)))
-                mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa = calc_properties(mol)
+                mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa, mol_nchiral = calc_properties(mol)
                 data.append((f'{prefix}-{name}' if prefix else name,
                              0,
                              Chem.MolToSmiles(Chem.RemoveHs(mol), isomericSmiles=True),
@@ -221,11 +223,12 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                              mol_logp,
                              mol_qed,
                              mol_tpsa,
+                             mol_nchiral,
                              Chem.MolToMolBlock(mol),  # source_mol_block
                              # Chem.MolToMolBlock(mol), #source_mol_block
                              protected_user_canon_ids,
                              protected_fragment_smiles))
-        cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'source_mol_block',
+        cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'nchiral', 'source_mol_block',
                 'protected_user_canon_ids', 'protected_fragment']
     else:
         raise ValueError('input file with fragments has unrecognizable extension. '
@@ -339,16 +342,18 @@ def calc_properties(mol):
     logp = round(MolLogP(mol), 2)
     qed = round(QED.qed(mol), 3)
     tpsa = round(CalcTPSA(mol), 2)
-    return mw, rtb, logp, qed, tpsa
+    nchiral = CalcNumAtomStereoCenters(mol)
+    return mw, rtb, logp, qed, tpsa, nchiral
 
 def calc_properties_for_filter(mol):
     mw = round(MolWt(mol), 2)
     rtb = calc_rtb(mol)
     logp = round(MolLogP(mol), 2)
     tpsa = round(CalcTPSA(mol), 2)
-    return mw, rtb, logp, tpsa
+    nchiral = CalcNumAtomStereoCenters(mol)
+    return mw, rtb, logp, tpsa, nchiral
 
-def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_logp, max_tpsa, prefix, maxIsomers=1):
+def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_logp, max_tpsa, prefix, max_nchiral, maxIsomers=1):
     """
 
     :param parent_mol:
@@ -360,12 +365,14 @@ def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_log
     :param max_logp: maximum allowed logP
     :param max_tpsa: maximum allowed TPSA
     :param prefix: string which will be added to all names
+    :param max_nchiral: maximum allowed number of chiral centers
     :param maxIsomers: max number of isomers to generate
     :return:
     """
     data = []
-    mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa = calc_properties(mol)
-    if mol_mw <= max_mw and mol_rtb <= max_rtb and mol_logp <= max_logp and mol_tpsa <= max_tpsa:
+    mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa, mol_nchiral = calc_properties(mol)
+    if (mol_mw <= max_mw and mol_rtb <= max_rtb and mol_logp <= max_logp and mol_tpsa <= max_tpsa and
+            mol_nchiral <= max_nchiral):
         isomers = get_isomers(mol, maxIsomers=maxIsomers)
         for i, m in enumerate(isomers):
             mol_id = str(iteration).zfill(3) + '-' + str(n).zfill(6) + '-' + str(i).zfill(2)
@@ -380,7 +387,7 @@ def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_log
                 protected_fragment_smiles = Chem.MolFragmentToSmiles(m, child_protected_user_id)
 
             data.append((mol_id, iteration, Chem.MolToSmiles(Chem.RemoveHs(m), isomericSmiles=True),
-                         parent_mol.GetProp('_Name'), mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa,
+                         parent_mol.GetProp('_Name'), mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa, mol_nchiral,
                          child_protected_canon_user_id, protected_fragment_smiles))
     return data
 

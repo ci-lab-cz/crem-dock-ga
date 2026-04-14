@@ -56,7 +56,7 @@ class GeneticAlgorithm(object):
     def __init__(self, source_fname, out_dbname, crem_dbname, fitness_population_function,
                  fitness_chromosome_function,
                  config, mol_dock_func, priority_func, tautomerization,
-                 max_mw=450, max_rmsd=None, max_rtb=4, max_logp=6, max_tpsa=120,
+                 max_mw=450, max_rmsd=None, max_rtb=4, max_logp=6, max_tpsa=120, max_nchiral=10,
                  dask_client=None, population_replicas=1, generations=10,
                  mutation_rate=0.7, elitism=True, maximise_fitness=True, population_size=10,
                  protonation=None, plif_list=None, protein_h=None, plif_cutoff=1, plif_sim_map=None, prefix=None, dock_program='vina',
@@ -131,6 +131,7 @@ class GeneticAlgorithm(object):
         self.max_rtb = max_rtb
         self.max_logp = max_logp
         self.max_tpsa = max_tpsa
+        self.max_nchiral = max_nchiral
 
         # self.max_mw_range = 100
         # self.max_rtb_range = 2
@@ -141,12 +142,14 @@ class GeneticAlgorithm(object):
         self.max_rtb_range = 0
         self.max_logp_range = 0
         self.max_tpsa_range = 0
+        self.max_nchiral_range = 0
 
         physchem_range_dict = {
             'max_mw_plus_range': max_mw + self.max_mw_range,
             'max_rtb_plus_range': max_rtb + self.max_rtb_range,
             'max_logp_plus_range': max_logp + self.max_logp_range,
-            'max_tpsa_plus_range': max_tpsa + self.max_tpsa_range
+            'max_tpsa_plus_range': max_tpsa + self.max_tpsa_range,
+            'max_nchiral_plus_range': max_nchiral + self.max_nchiral_range
         }
 
         self.protonation = protonation
@@ -653,7 +656,7 @@ class GeneticAlgorithm(object):
 
             # problem with pool and sqlite?
             conn = self.get_conn()
-            cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa',
+            cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'nchiral',
                     'protected_user_canon_ids', 'protected_fragment', 'parent_original_id']
             try:
                 prepared_data_to_db_list, uniq_smi_list, self.n_mol = database.check_insert_data_for_duplicates_in_db(
@@ -1546,6 +1549,8 @@ def main():
                          help='maximum allowed logP of a compound.')
     parser3.add_argument('--tpsa', type=float, default=120, required=False,
                          help='maximum allowed TPSA of a compound.')
+    parser3.add_argument('--nchiral', type=int, default=10, required=False,
+                         help='maximum allowed number of chiral centers in a compound.')
     parser3.add_argument('--plif', default=None, required=False, nargs='*', type=arg_types.str_lower_type,
                          help='list of protein-ligand interactions compatible with ProLIF. Dot-separated names of each '
                               'interaction which should be observed for a ligand. Derive '
@@ -1668,7 +1673,7 @@ def main():
                          maximise_fitness=not args.minimize_fitness,
                          population_size=args.population_size,
                          max_mw=args.mw, max_rmsd=args.rmsd, max_rtb=args.rtb,
-                         max_logp=args.logp, max_tpsa=args.tpsa,
+                         max_logp=args.logp, max_tpsa=args.tpsa, max_nchiral=args.nchiral,
                          verbose=True,
                          ncpu=args.ncpu,
                          seed=args.seed, prefix=args.prefix,
