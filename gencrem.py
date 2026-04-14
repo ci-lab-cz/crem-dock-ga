@@ -1487,6 +1487,8 @@ def main():
                               'one on a specified number of heavy atoms. '
                               'By default, calculate automatically based on MW.'
                               'The user preset value will be ignored for the molecules with no replacements with such parameters.')
+    parser1.add_argument('--set_name', default=None, type=str, required=False,
+                         help='name of a fragment set in the CReM database to use for replacements. By default, all sets are used.')
 
     parser2 = parser.add_argument_group('Genetic parameters')
     parser2.add_argument('--n_iteration', type=int, default=5, required=False,
@@ -1722,7 +1724,7 @@ def main():
         g.run(rescore_only=args.no_redock, radius=args.radius, min_freq=args.min_freq,
           replace_cycles=args.replace_cycles,
           max_inc=args.max_inc, min_inc=args.min_inc,
-          max_size=args.max_size)
+          max_size=args.max_size, set_name=args.set_name)
 
         logging.debug(f'Finish {g.n_iteration} in {round(time.time() - s, 3)} s. \n'
                   f'Final best docking score ({g.dock_scoring}): {g.get_best_dock_score()}')

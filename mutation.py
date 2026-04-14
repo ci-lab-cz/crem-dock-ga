@@ -1187,6 +1187,9 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
         min_inc = __get_optim_min_inc(mol_to_mutate_withHs)
         kwargs['min_inc'] = min_inc
 
+    if kwargs.get('set_name') is None:
+        kwargs.pop('set_name', None)
+
     protected_ids = set()
     # mol_to_mutate_withHs = Chem.AddHs(mol_to_mutate_withHs)
     if not protected_user_ids and mol_to_mutate_withHs.HasProp('protected_user_canon_ids'):
