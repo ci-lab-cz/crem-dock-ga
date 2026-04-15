@@ -39,7 +39,7 @@ def get_rmsd(mol, ref):
     mol_xyz = mol.GetConformer().GetPositions()
     ref_xyz = ref.GetConformer().GetPositions()
     rms = float('inf')
-    for ids in mol.GetSubstructMatches(ref):
+    for ids in mol.GetSubstructMatches(ref, maxMatches=100):
         res = np.sqrt(np.mean(np.sum((mol_xyz[ids, ] - ref_xyz) ** 2, axis=1)))
         print(ids, res)
         if res < rms:
