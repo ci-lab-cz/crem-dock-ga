@@ -153,7 +153,7 @@ def get_rmsd_for_protected_part(child_mol, parent_mol):
 
     child_frag = retain_atoms(child_mol, keep_idx_list=child_protected_user_ids)
     parent_frag = retain_atoms(parent_mol, keep_idx_list=parent_protected_user_ids)
-    match_ids = child_frag.GetSubstructMatches(parent_frag, uniquify=False, useChirality=True)
+    match_ids = child_frag.GetSubstructMatches(parent_frag, uniquify=False, useChirality=True, maxMatches=100)
     logging.debug(f'match_ids: {match_ids}')
 
     best_rms = float('inf')
@@ -176,7 +176,7 @@ def get_rmsd(child_mol, parent_mol):
     """
     child_mol = neutralize_atoms(Chem.RemoveHs(child_mol))
     parent_mol = neutralize_atoms(Chem.RemoveHs(parent_mol))
-    match_ids = child_mol.GetSubstructMatches(parent_mol, uniquify=False, useChirality=True)
+    match_ids = child_mol.GetSubstructMatches(parent_mol, uniquify=False, useChirality=True, maxMatches=100)
     best_rms = float('inf')
 
     if not match_ids:
