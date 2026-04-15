@@ -22,7 +22,33 @@ import sqlite3
 from itertools import chain
 from functools import partial
 import database
-from auxiliary import timed
+from auxiliary import timed, run_with_timeout, _run_in_subprocess
+
+ATOM_CONTRIB_TASK_TIMEOUT = 50
+ATOM_CONTRIB_RD_TIMEOUT = 30
+
+
+def _starmap_with_timeout(pool, func, args_iterable, timeout, task_name):
+    """Run pool.apply_async over an iterable of args with per-task timeout."""
+    arg_list = list(args_iterable)
+    if not arg_list:
+        return []
+
+    async_results = [(args, pool.apply_async(func, args=args)) for args in arg_list]
+    output = []
+    for args, async_result in async_results:
+        mol_id = args[0] if args else None
+        try:
+            res = async_result.get(timeout=timeout)
+        except multiprocessing.TimeoutError:
+            logging.warning(f'Timeout in {task_name} for mol {mol_id}')
+            continue
+        except Exception:
+            logging.exception(f'Error in {task_name} for mol {mol_id}')
+            continue
+        if res:
+            output.append(res)
+    return output
 
 # import multiprocessing, logging; multiprocessing.log_to_stderr(logging.DEBUG)
 # @timed
@@ -322,17 +348,24 @@ def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncp
     s = time.time()
     masking_res_list = []
     for mol_id, pdbqt_block, mol_block, _, smi in pdbqt_terms_mols_list:
+        if mol_id not in atom_contrib_with_molid_dict:
+            logging.warning(f'Skip atom contribution aggregation: no docking results for mol {mol_id}')
+            continue
         masking_res_list.append((mol_id, pdbqt_block, mol_block, smi, atom_contrib_with_molid_dict[mol_id]))
 
     mol_atom_contribution_res_list = []
     # logging.debug(f'collect masking res in {round(time.time()-s, 3)}')
 
-    # with Pool(min(len(masking_res_list), ncpu * 3)) as p:
-    for res in pool.starmap(partial(get_molidx_atom_contribution,
-                                 plif_protein_fname=plif_protein_fname, scoring=dock_scoring),
-                         masking_res_list):
-        if res:
-            mol_atom_contribution_res_list.append(res)
+    mol_atom_contribution_res_list = _starmap_with_timeout(
+        pool=pool,
+        func=partial(
+            get_molidx_atom_contribution,
+            plif_protein_fname=plif_protein_fname,
+            scoring=dock_scoring),
+        args_iterable=masking_res_list,
+        timeout=ATOM_CONTRIB_TASK_TIMEOUT,
+        task_name='get_molidx_atom_contribution'
+    )
     logging.debug(f'end atom contribution from docking calculation in {round(time.time()-s, 3)}s')
     logging.debug(f'end atom contribution calculation in {round(time.time()-s1, 3)}s')
 
@@ -380,23 +413,32 @@ def masking_docking(masked_pdbqt_with_molid_tuple,
 
     :return:
     """
-    s = time.time()
     mol_id, atom_id, tmp_pdbqt_with_masked_atom, docking_score_initial = masked_pdbqt_with_molid_tuple
     output, score_diff = None, None
 
-    if scoring == 'gnina' or scoring == 'smina':
-        _, output = rescore_gnina(ligand_pdbqt_string=tmp_pdbqt_with_masked_atom,
+    def _rescore():
+        res = None
+        if scoring == 'gnina' or scoring == 'smina':
+            _, res = rescore_gnina(ligand_pdbqt_string=tmp_pdbqt_with_masked_atom,
+                                   config=config, ncpu_per_complex=ncpu_per_complex)
+        if scoring == 'vina':
+            _, res = rescore_vina(ligand_pdbqt_string=tmp_pdbqt_with_masked_atom,
                                   config=config, ncpu_per_complex=ncpu_per_complex)
-    if scoring == 'vina':
-        _, output = rescore_vina(ligand_pdbqt_string=tmp_pdbqt_with_masked_atom,
-                                 config=config, ncpu_per_complex=ncpu_per_complex)
-    if scoring == 'qvina':
-        _, output = rescore_qvina(ligand_pdbqt_string=tmp_pdbqt_with_masked_atom,
-                                 config=config, ncpu_per_complex=ncpu_per_complex)
-    if scoring == 'vina-gpu':
-        _, output = rescore_vinagpu(ligand_pdbqt_string=tmp_pdbqt_with_masked_atom,
-                                 config=config, ncpu_per_complex=ncpu_per_complex)
+        if scoring == 'qvina':
+            _, res = rescore_qvina(ligand_pdbqt_string=tmp_pdbqt_with_masked_atom,
+                                   config=config, ncpu_per_complex=ncpu_per_complex)
+        if scoring == 'vina-gpu':
+            _, res = rescore_vinagpu(ligand_pdbqt_string=tmp_pdbqt_with_masked_atom,
+                                     config=config, ncpu_per_complex=ncpu_per_complex)
+        return res
 
+    try:
+        output = run_with_timeout(_rescore, timeout=100)
+    except TimeoutError:
+        logging.warning(f'Timeout in masking_docking for mol {mol_id}, atom {atom_id}')
+        return None
+
+    # output = _rescore()
     if output:
         score = output['docking_score']
         if scoring == 'gnina':
@@ -430,11 +472,28 @@ def get_molidx_atom_contribution(mol_id, pdbqt_block, mol_block, smi,
     if not mol_atom_contributions_idx_list:
         return str(pdbqt_bfactor), None, None, None, mol_id
 
-    protected_mol_atom_ids = get_protected_contrib_mol_atom_ids(mol=mol_from_molblock,
-                                                                atom_contrib_list=mol_atom_contributions_idx_list,
-                                                                scoring=scoring, smi=smi)
+    protected_mol_atom_ids = _run_in_subprocess(
+        get_protected_contrib_mol_atom_ids,
+        args=(mol_from_molblock, mol_atom_contributions_idx_list, scoring),
+        kwargs={'smi': smi},
+        timeout=ATOM_CONTRIB_RD_TIMEOUT,
+        task_name='get_protected_contrib_mol_atom_ids',
+        mol_id=mol_id)
+    if protected_mol_atom_ids is None:
+        protected_mol_atom_ids = []
 
-    res = get_protected_contrib_smi_atom_canon_ids(mol=mol_from_molblock, smi=smi, protected_mol_ids=protected_mol_atom_ids)
+    res = _run_in_subprocess(
+        get_protected_contrib_smi_atom_canon_ids,
+        args=(mol_from_molblock, smi, protected_mol_atom_ids),
+        timeout=ATOM_CONTRIB_RD_TIMEOUT,
+        task_name='get_protected_contrib_smi_atom_canon_ids',
+        mol_id=mol_id)
+
+
+    # output = run_with_timeout(_rescore, timeout=120)
+    # except TimeoutError:
+    #     logging.warning(f'Timeout in masking_docking for mol {mol_id}, atom {atom_id}')
+    #     return None
     if res:
         protected_smi_atom_canon_ids, protected_smi_ele_list = res
     else:
@@ -505,7 +564,11 @@ def get_pdbqt_bfactor(ligand_pdbqt_block, ligand_atom_weights):
     for line in pdb_block_lines:
         if line.startswith('ATOM') or line.startswith('HETATM'):
             atom_id = int(line[6:11])
-            new_line = line[:60] + ' ' + str(ligand_atom_weights[int(atom_id)]).rjust(5) + line[66:]  # 60 66
+            contrib = ligand_atom_weights.get(atom_id)
+            if contrib is None:
+                logging.warning(f'Missing atom contribution for atom {atom_id}; using None')
+                contrib = None #0.0
+            new_line = line[:60] + ' ' + str(contrib).rjust(5) + line[66:]  # 60 66
             try:
                 assert len(new_line) == len(line)
             except AssertionError as e:
@@ -556,7 +619,9 @@ def get_mol_contrib_list(ref_mol, pdbqt_block, pdbqt_atom_contributions_dict,
                                    onlyOnAtoms=[a.GetIdx() for a in template_mol_.GetAtoms() if
                                                 a.GetAtomicNum() != 6], addCoords=True)
 
+        # assign_start = time.time()
         mol = AllChem.AssignBondOrdersFromTemplate(template_mol_, mol_pdbqt)
+        # logging.debug(f'AssignBondOrdersFromTemplate took {round(time.time() - assign_start, 3)}s for {mol_id}')
         Chem.SanitizeMol(mol)
         Chem.AssignStereochemistry(mol, cleanIt=True, force=True, flagPossibleStereoCenters=True)
 
@@ -570,24 +635,31 @@ def get_mol_contrib_list(ref_mol, pdbqt_block, pdbqt_atom_contributions_dict,
         logging.error(f"Parsing atom contributions from PDBQT was failed: {mol_id}. {e}")
         return None
 
-    mol_match = ref_mol.GetSubstructMatches(pdbqt_mol)  # use smi for substract match? for neutralization
-    try:
-        assert len(mol_match) == 1
-        assert len(mol_match[0]) == len(pdbqt_atom_contributions_dict.keys())
-    except AssertionError as e:
-        logging.exception(f'Not uniq match between pdbqt and mol: {mol_id} {e}')
+    match_start = time.time()
+    mol_match = ref_mol.GetSubstructMatches(pdbqt_mol, maxMatches=2)  # use smi for substract match? for neutralization
+    # logging.debug(f'GetSubstructMatches (ref vs pdbqt) took {round(time.time()-match_start, 3)}s for {mol_id}')
+    if len(mol_match) != 1 or len(mol_match[0]) != len(pdbqt_atom_contributions_dict.keys()):
+        logging.warning(f'Not uniq match between pdbqt and mol: {mol_id} '
+                        f'(matches: {len(mol_match)}, pdbqt atoms: {len(pdbqt_atom_contributions_dict)})')
         return None
 
+    hbdonor_start = time.time()
     hbdonor_ligand_pdbqt_idxs = get_hbdonor_ligand_atom_idx(mol=pdbqt_mol, plif_protein_fname=plif_protein_fname,
                                                             sanitize_protein=True)
+    logging.debug(f'get_hbdonor_ligand_atom_idx took {round(time.time()-hbdonor_start, 3)}s for {mol_id}')
     # ncpu=1)
     for pdbqt_atom_idx, mol_atom_idx in enumerate(mol_match[0], 1):  # start from 1 to align pdbqt format numeration
         canon_idx = user_protected_atoms.get_canon_for_atom_idx(ref_mol, [mol_atom_idx])[0]
         user_protected_atoms.check_canon_atomidx(mol=ref_mol, atom_id=mol_atom_idx, canon_idx=canon_idx)
 
+        contrib_value = pdbqt_atom_contributions_dict[pdbqt_atom_idx]
+        if contrib_value is None:
+            logging.warning(f'Atom contribution missing for mol {mol_id} atom {pdbqt_atom_idx}; skipping')
+            continue
+
         mol_atom_contributions_list.append(
             (mol_atom_idx, canon_idx, ref_mol.GetAtomWithIdx(mol_atom_idx).GetSymbol(),
-             pdbqt_atom_contributions_dict[pdbqt_atom_idx],
+             contrib_value,
              pdbqt_atom_idx - 1 in hbdonor_ligand_pdbqt_idxs))  # -1 to align rdkit and pdbqt indexing
 
     mol_atom_contributions_list = sorted(mol_atom_contributions_list, key=lambda x: x[3], reverse=True)
@@ -663,6 +735,7 @@ def get_protected_contrib_smi_atom_canon_ids(mol, smi, protected_mol_ids):
         # assert mol_to_mutate_withHs.GetAtomWithIdx(i).
         mol.GetAtomWithIdx(i).SetIntProp('__tmp_protect_all_Hs', 1)
 
+    # neutralization_start = time.time()
     mol_neutralized = Chem.AddHs(molecules.neutralize_atoms(Chem.RemoveHs(mol)), addCoords=True)
 
     try:
@@ -671,7 +744,9 @@ def get_protected_contrib_smi_atom_canon_ids(mol, smi, protected_mol_ids):
     except Exception as e:
         logging.exception(f' Contribution mol-smi match error: Mol '
          f' does not equal to Smi: {smi} {e}')
+        # logging.debug(f'neutralization + SMILES equality check took {round(time.time()-neutralization_start, 3)}s for {smi}')
         return None
+    # logging.debug(f'neutralization + SMILES equality check took {round(time.time()-neutralization_start, 3)}s for {smi}')
 
 
     protected_ids_after_neutralization = []
@@ -701,7 +776,9 @@ def get_protected_contrib_smi_atom_canon_ids(mol, smi, protected_mol_ids):
 
     # protected_canon_ids_after_neutralization = user_protected_atoms.get_canon_for_atom_idx(mol_neutralized, protected_ids_after_neutralization)
 
-    mol_match = smi_mol.GetSubstructMatches(mol_neutralized, useChirality=False)
+    match_start = time.time()
+    mol_match = smi_mol.GetSubstructMatches(mol_neutralized, useChirality=False, maxMatches=2)
+    logging.debug(f'GetSubstructMatches (smi vs neutralized) took {round(time.time()-match_start, 3)}s for {smi}')
     try:
         assert len(mol_match) == 1
     except AssertionError as e:
