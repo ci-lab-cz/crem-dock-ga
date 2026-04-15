@@ -206,7 +206,9 @@ class GeneticAlgorithm(object):
             self.terms.append('rmsd')
 
         # self.cutoff_dict = {'plif_sim': plif_cutoff, 'rmsd': max_rmsd}
-        self.cutoff_dict = {'rmsd': max_rmsd}
+        self.cutoff_dict = {}
+        if max_rmsd is not None:
+            self.cutoff_dict['rmsd'] = max_rmsd
         # self.plif_map = plif_contact_map_values
         self.plif_map = dynamic_fitness.get_plif_map(plif_contact_map_values=plif_sim_map,
                                                      plif_list=self.plif_list)
@@ -1400,6 +1402,9 @@ def fitness_gene(terms, sigmoid_param_dict, terms_to_minimize,
                                              k=sigmoid_param_dict[term_key]['curve_rate'],
                                              midpoint=sigmoid_param_dict[term_key]['midpoint']), 1e-07)
         values_scaled.append(value_scaled)
+
+    if len(values_scaled) == 0:
+        return 1.0
 
     fitness = pow(math.prod(values_scaled), 1 / len(values_scaled))
     logging.debug(f'Mol Fitness for a mol:{round(fitness, 3)}, {values_scaled} {terms}')
