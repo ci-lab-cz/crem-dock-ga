@@ -1177,6 +1177,8 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
     # if 'max_size' in kwargs:
     #     kwargs.pop('max_size')
 
+    logging.debug(kwargs)
+
     if 'max_inc' not in kwargs or kwargs['max_inc'] is None:
         # logging.debug('Set CReM max_inc dynamically based on mol_to_mutate_withHs properties')
         max_inc = __get_optim_max_inc(mol_to_mutate_withHs, max_mw=max_mw)

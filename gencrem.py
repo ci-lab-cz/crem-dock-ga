@@ -1480,8 +1480,13 @@ def main():
                          help='looking for replacement of a fragment containing cycles irrespectively of the fragment size.')
     parser1.add_argument('--max_size', default=None, type=int,
                          help='maximum number of heavy atoms in a fragment to replace.'
-                              'By default, calculate automatically based on docking score.'
+                              # 'By default, calculate automatically based on docking score.'
                               'The user preset value will be ignored for the molecules with no replacements with such parameters.')
+    parser1.add_argument('--min_size', default=None, type=int,
+                         help='minimum number of heavy atoms in a fragment to replace.'
+                              # 'By default, calculate automatically based on docking score.'
+                              'The user preset value will be ignored for the molecules with no replacements with such parameters.')
+
     parser1.add_argument('--max_inc', default=None, type=int,
                          help='maximum change of a number of heavy atoms in replacing fragments to a number of heavy atoms in replaced one.'
                               'By default, calculate automatically based on MW.'
@@ -1729,7 +1734,7 @@ def main():
         g.run(rescore_only=args.no_redock, radius=args.radius, min_freq=args.min_freq,
           replace_cycles=args.replace_cycles,
           max_inc=args.max_inc, min_inc=args.min_inc,
-          max_size=args.max_size, set_name=args.set_name)
+          max_size=args.max_size, min_size=args.min_size, set_name=args.set_name)
 
         logging.debug(f'Finish {g.n_iteration} in {round(time.time() - s, 3)} s. \n'
                   f'Final best docking score ({g.dock_scoring}): {g.get_best_dock_score()}')
