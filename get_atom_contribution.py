@@ -24,8 +24,8 @@ from functools import partial
 import database
 from auxiliary import timed, run_with_timeout, _run_in_subprocess
 
-ATOM_CONTRIB_TASK_TIMEOUT = 50
-ATOM_CONTRIB_RD_TIMEOUT = 30
+ATOM_CONTRIB_TASK_TIMEOUT = 700
+ATOM_CONTRIB_RD_TIMEOUT = 200
 
 
 def _starmap_with_timeout(pool, func, args_iterable, timeout, task_name):
@@ -433,7 +433,7 @@ def masking_docking(masked_pdbqt_with_molid_tuple,
         return res
 
     try:
-        output = run_with_timeout(_rescore, timeout=100)
+        output = run_with_timeout(_rescore, timeout=ATOM_CONTRIB_TASK_TIMEOUT)
     except TimeoutError:
         logging.warning(f'Timeout in masking_docking for mol {mol_id}, atom {atom_id}')
         return None
