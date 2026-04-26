@@ -14,16 +14,43 @@ from rdkit.Chem import rdFMCS
 from user_protected_atoms import get_atom_idxs_for_canon
 
 def get_isomers(mol, maxIsomers=1):
-    opts = StereoEnumerationOptions(tryEmbedding=True, maxIsomers=maxIsomers, onlyUnassigned=True)
-    # this is a workaround for rdkit issue - if a double bond has STEREOANY it will cause errors at
-    # stereoisomer enumeration, we replace STEREOANY with STEREONONE in these cases
+    if mol is None:
+        return ()
+
+    opts = StereoEnumerationOptions(
+        tryEmbedding=True,
+        maxIsomers=maxIsomers,
+        onlyUnassigned=True,
+    )
+
+    # Work on a copy to avoid modifying the original molecule
+    mol = Chem.Mol(mol)
+
     try:
-        isomers = tuple(EnumerateStereoisomers(mol, options=opts))
-    except RuntimeError:
-        for bond in mol[1].GetBonds():
-            if bond.GetStereo() == Chem.BondStereo.STEREOANY:
-                bond.SetStereo(Chem.rdchem.BondStereo.STEREONONE)
-        isomers = tuple(EnumerateStereoisomers(mol, options=opts))
+        try:
+            isomers = tuple(EnumerateStereoisomers(mol, options=opts))
+        except RuntimeError:
+            # this is a workaround for rdkit issue - if a double bond has STEREOANY it will cause errors at
+            # stereoisomer enumeration, we replace STEREOANY with STEREONONE in these cases
+            for bond in mol.GetBonds():
+                if bond.GetStereo() == Chem.BondStereo.STEREOANY:
+                    bond.SetStereo(Chem.rdchem.BondStereo.STEREONONE)
+            isomers = tuple(EnumerateStereoisomers(mol, options=opts))
+
+        except ValueError:
+            # ValueError: controlling atom mismatch at end
+            # Usually caused by stale/inconsistent stereo annotations
+            Chem.RemoveStereochemistry(mol)
+            Chem.SanitizeMol(mol)
+            Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
+
+            isomers = tuple(EnumerateStereoisomers(mol, options=opts))
+
+    except Exception as e:
+        smi = Chem.MolToSmiles(mol, isomericSmiles=True) if mol is not None else None
+        print(f"Stereo enumeration failed for {smi}: {repr(e)}")
+        return ()
+
     return isomers
 
 
