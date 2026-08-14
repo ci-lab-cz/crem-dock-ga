@@ -59,7 +59,8 @@ class GeneticAlgorithm(object):
                  max_mw=450, max_rmsd=None, max_rtb=4, max_logp=6, max_tpsa=120,
                  dask_client=None, population_replicas=1, generations=10,
                  mutation_rate=0.7, elitism=True, maximise_fitness=True, population_size=10,
-                 protonation=None, plif_list=None, protein_h=None, plif_cutoff=1, plif_sim_map=None, prefix=None, dock_program='vina',
+                 protonation=None, plif_list=None, protein_h=None, plif_cutoff=1, plif_sim_map=None,
+                 min_tanimoto=0, max_tanimoto=None, prefix=None, dock_program='vina',
                  ncpu=1, return_duplicates=True, max_lifetime=10, gen_mode='parallel',
                  norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplicate',
                  n_iter_converged=5, no_contrib=False, verbose=False, seed=None):
@@ -102,6 +103,10 @@ class GeneticAlgorithm(object):
         self.best_dock_score = None
 
         self.tautomerization = tautomerization
+
+        self.tanimoto_cutoff = min_tanimoto
+        self.min_tanimoto_filter = min_tanimoto if min_tanimoto and min_tanimoto > 0 else None
+        self.max_tanimoto_filter = max_tanimoto if max_tanimoto is not None else None
 
         if population_replicas != 1:
             raise ValueError('Multiple populations per run are no longer supported. '
@@ -206,7 +211,9 @@ class GeneticAlgorithm(object):
             self.terms.append('rmsd')
 
         # self.cutoff_dict = {'plif_sim': plif_cutoff, 'rmsd': max_rmsd}
-        self.cutoff_dict = {'rmsd': max_rmsd}
+        self.cutoff_dict = {}
+        if max_rmsd is not None:
+            self.cutoff_dict['rmsd'] = max_rmsd
         # self.plif_map = plif_contact_map_values
         self.plif_map = dynamic_fitness.get_plif_map(plif_contact_map_values=plif_sim_map,
                                                      plif_list=self.plif_list)
@@ -286,7 +293,7 @@ class GeneticAlgorithm(object):
                 return
 
 
-            ncpu_per_complex = max(min(max(self.ncpu // len(mols), 1), self.ncpu), 5)
+            ncpu_per_complex = min(min(max(self.ncpu // len(mols), 1), self.ncpu), 5)
             # ncpu_per_complex = min(max(self.ncpu // len(mols), 1), self.ncpu)
             dock_in_parallel = max(self.ncpu // ncpu_per_complex, 1)
             dock_in_parallel = dock_in_parallel + 1 if dock_in_parallel > 1 else dock_in_parallel
@@ -420,6 +427,12 @@ class GeneticAlgorithm(object):
                                                    terms=['mol_fitness'])[0][0]
                         if value:
                             molecule.SetDoubleProp('_mol_fitness', float(value))
+                    if (not molecule.HasProp('_tanimoto') or update) and len(self.terms) > 0:
+                        value = database.get_terms(conn=conn,
+                                                   smi_list=[molecule.GetProp('__smi')],
+                                                   terms=['tanimoto'])[0][0]
+                        if value is not None:
+                            molecule.SetDoubleProp('_tanimoto', float(value))
                     if not molecule.HasProp('_docking_score'):
                         value = database.get_terms(conn=conn,
                                                    smi_list=[molecule.GetProp('__smi')],
@@ -628,6 +641,8 @@ class GeneticAlgorithm(object):
                                                  # max_size_by_user=max_size_by_user,
                                                  db_fname=self.out_dbname,
                                                  timeout=1000,
+                                                 min_tanimoto=self.min_tanimoto_filter,
+                                                 max_tanimoto=self.max_tanimoto_filter,
                                                  **kwargs),
                                          np.array(start_mols)[idxs_to_mutate]
                                          # [m.GetProp('__smi') for m in np.array(start_mols)[idxs_to_mutate]]
@@ -654,7 +669,7 @@ class GeneticAlgorithm(object):
             # problem with pool and sqlite?
             conn = self.get_conn()
             cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa',
-                    'protected_user_canon_ids', 'protected_fragment', 'parent_original_id']
+                    'protected_user_canon_ids', 'protected_fragment', 'parent_original_id', 'tanimoto']
             try:
                 prepared_data_to_db_list, uniq_smi_list, self.n_mol = database.check_insert_data_for_duplicates_in_db(
                     conn=conn, data=prepared_data_to_db_not_uniq_list, n_mol=self.n_mol,
@@ -910,6 +925,8 @@ class GeneticAlgorithm(object):
             population_size=self.population_size,
             scoring=self.dock_scoring, norm_func=self.norm_func, n_mol_fitness_terms=len(self.terms),
             plif_protein_fname=self.plif_protein_fname,
+            min_tanimoto=self.min_tanimoto_filter,
+            max_tanimoto=self.max_tanimoto_filter,
             **kwargs)
         logging.debug(f'finish mutate new replicas_populations for Iteration {self.n_iteration} ')
 
@@ -975,12 +992,23 @@ class GeneticAlgorithm(object):
         finally:
             conn.close()
 
-    def __create_first_generation(self, max_attempt=2, restart=False, rescore_only=False, **kwargs):
+    def __create_first_generation(self, max_attempt=2, restart=False, rescore_only=False, ignore_source_3d=False, **kwargs):
         """Create the first replicas_populations, calculate the replicas_populations's fitness and
         """
 
         to_make_docking = self.insert_random_starting_structures_to_db()
         logging.debug(f'rescore_only: {rescore_only} and to_make_docking:{to_make_docking}')
+        # remove source_mol_block if ignore_source_3d was passed:
+        if ignore_source_3d:
+            logging.warning('Ignore source 3d structures')
+            to_make_docking = True
+            with sqlite3.connect(self.out_dbname, **kwargs) as conn:
+                conn.execute("""
+                    UPDATE mols
+                    SET source_mol_block = NULL
+                    WHERE parent_id IS NULL
+                """)
+
         self.make_docking(rescore_only=rescore_only and not to_make_docking)  # not to_make_docking)
 
         self._create_init_mols(max_attempt=max_attempt, restart=restart,
@@ -1115,7 +1143,7 @@ class GeneticAlgorithm(object):
             #     self.pool.close()
             #     self.pool.join()
 
-    def run(self, rescore_only=False, **kwargs):
+    def run(self, rescore_only=False, ignore_source_3d=False, **kwargs):
         """
         :param rescore_only: bool
         :param kwargs:
@@ -1158,7 +1186,9 @@ class GeneticAlgorithm(object):
                 # add mutation columns
                 # self.__add_db_columns()
                 self.__create_first_generation(max_attempt=2,
-                                               rescore_only=rescore_only, **kwargs)
+                                               rescore_only=rescore_only,
+                                               ignore_source_3d=ignore_source_3d,
+                                               **kwargs)
                 logging.info(f'initial Iteration {self.n_iteration} created')
                 # self.pool.close()
                 # self.pool.join()
@@ -1168,7 +1198,9 @@ class GeneticAlgorithm(object):
                 logging.info(f'Restart initial iteration from Iteration {self.n_iteration}')
                 self.make_docking()
                 self.__create_first_generation(restart=True, max_attempt=2,
-                                               rescore_only=rescore_only, **kwargs)
+                                               rescore_only=rescore_only,
+                                               ignore_source_3d=ignore_source_3d,
+                                               **kwargs)
                 logging.info(f'initial Iteration {self.n_iteration} created')
                 # self.pool.close()
                 # self.pool.join()
@@ -1374,12 +1406,21 @@ def fitness_gene(terms, sigmoid_param_dict, terms_to_minimize,
     #               f'{terms_to_maximize}> '
     #               f'{cutoff_dict}')
 
+    tanimoto_max_cutoff = cutoff_dict.get('tanimoto_max') if cutoff_dict else None
+
     for term_key, value in terms.items():
+        if value is None:
+            return 1e-08
         if cutoff_dict and term_key in cutoff_dict.keys():
             if term_key in terms_to_minimize and round(value, 1) > cutoff_dict[term_key]:
                 return 1e-08
             if term_key in terms_to_maximize and round(value, 1) < cutoff_dict[term_key]:
                 return 1e-08
+        if term_key == 'tanimoto':
+            # Tanimoto is used only as a filter, not a fitness contributor
+            if tanimoto_max_cutoff is not None and round(value, 3) > tanimoto_max_cutoff:
+                return 1e-08
+            continue
 
         # if term_key == 'docking_score':
         # value_scaled = max(piecewise_asym_sigmoid(s=value,
@@ -1395,11 +1436,16 @@ def fitness_gene(terms, sigmoid_param_dict, terms_to_minimize,
         if term_key == 'plif_sim':
             value_scaled = dynamic_fitness.scale_plif_sim(x=value, plif_map=plif_map)
             # value_scaled = dynamic_fitness.scale_plif(x=value, plif_map=plif_map, k=3)
+        elif term_key == 'tanimoto':
+            value_scaled = max(value, 1e-08)
         else:
             value_scaled = max(logistic_func(value,
                                              k=sigmoid_param_dict[term_key]['curve_rate'],
                                              midpoint=sigmoid_param_dict[term_key]['midpoint']), 1e-07)
         values_scaled.append(value_scaled)
+
+    if len(values_scaled) == 0:
+        return 1.0
 
     fitness = pow(math.prod(values_scaled), 1 / len(values_scaled))
     logging.debug(f'Mol Fitness for a mol:{round(fitness, 3)}, {values_scaled} {terms}')
@@ -1546,6 +1592,14 @@ def main():
                          help='maximum allowed logP of a compound.')
     parser3.add_argument('--tpsa', type=float, default=120, required=False,
                          help='maximum allowed TPSA of a compound.')
+    parser3.add_argument('--min_tanimoto', default=None, required=False,
+                         type=arg_types.similarity_value_type,
+                         help='minimum Tanimoto similarity to the original seed parent molecule. '
+                              'Molecules below this threshold are filtered out.')
+    parser3.add_argument('--max_tanimoto', default=None, required=False,
+                         type=arg_types.similarity_value_type,
+                         help='maximum Tanimoto similarity to the original seed parent molecule. '
+                              'If set, molecules above this threshold are filtered out.')
     parser3.add_argument('--plif', default=None, required=False, nargs='*', type=arg_types.str_lower_type,
                          help='list of protein-ligand interactions compatible with ProLIF. Dot-separated names of each '
                               'interaction which should be observed for a ligand. Derive '
@@ -1565,6 +1619,8 @@ def main():
                          help='disable tautomerization of molecules during protonation (applicable to chemaxon only).')
     parser4.add_argument('--no_redock', action='store_true', default=False,
                          help='Do not run redocking for input sdf conformation. Use input conformation')
+    parser4.add_argument('--ignore_source_3d', action='store_true', default=False,
+                         help='Ignore input 3D information and rerun conformer preparation by easydock.')
     parser4.add_argument('--protonation', default=None, required=False,
                          # choices=['chemaxon', 'pkasolver', 'molgpka'],
                          help='choose a protonation program supported by EasyDock.')
@@ -1625,6 +1681,8 @@ def main():
         # make_docking = database.insert_starting_structures_to_db(args.input_frags, args.output, args.prefix)
         iteration = None
 
+    database.ensure_column_exists(args.output, 'mols', 'tanimoto', 'REAL')
+
     # if (args.plif is not None and
     if args.protein_h is None or not os.path.isfile(args.protein_h):
         raise FileNotFoundError('PLIF pattern was specified but the protein file is missing or was not supplied. '
@@ -1676,6 +1734,8 @@ def main():
                          dask_client=dask_client,
                          plif_list=args.plif,
                          plif_sim_map=args.plif_map,
+                         min_tanimoto=args.min_tanimoto,
+                         max_tanimoto=args.max_tanimoto,
                          protein_h=args.protein_h,
                          plif_cutoff=args.plif_cutoff,
                          dock_program=args.program,
@@ -1717,7 +1777,7 @@ def main():
         g.run(rescore_only=args.no_redock, radius=args.radius, min_freq=args.min_freq,
           replace_cycles=args.replace_cycles,
           max_inc=args.max_inc, min_inc=args.min_inc,
-          max_size=args.max_size)
+          max_size=args.max_size, ignore_source_3d=args.ignore_source_3d)
 
         logging.debug(f'Finish {g.n_iteration} in {round(time.time() - s, 3)} s. \n'
                   f'Final best docking score ({g.dock_scoring}): {g.get_best_dock_score()}')

@@ -20,7 +20,7 @@ import dynamic_fitness
 # import get_atom_contribution
 import molecules
 import user_protected_atoms
-from auxiliary import run_with_timeout, timed #, _timeout_handler
+from auxiliary import timed, _run_in_subprocess #, _timeout_handler
 import signal
 import collections
 from prolif_guided_replacement import run_prolif_guided_mutation
@@ -43,6 +43,8 @@ def mutate_replicas_populations(db_fname,
                                 initial_mols_list,
                                 population_size,
                                 scoring, norm_func, n_mol_fitness_terms, plif_protein_fname,
+                                min_tanimoto=None,
+                                max_tanimoto=None,
                                 batch_size=100,
                                 **kwargs):
     """
@@ -122,6 +124,8 @@ def mutate_replicas_populations(db_fname,
             batch_size=batch_size,
             pool=pool,
             db_fname=db_fname,
+            min_tanimoto=min_tanimoto,
+            max_tanimoto=max_tanimoto,
             **kwargs)
         logging.debug(f'Failed crossover mutations: {crossover_failed_mutations}')
         if crossover_failed_mutations:
@@ -150,6 +154,8 @@ def mutate_replicas_populations(db_fname,
         db_fname=db_fname,
         pool=pool,
         batch_size=batch_size,
+        min_tanimoto=min_tanimoto,
+        max_tanimoto=max_tanimoto,
         **kwargs)
 
     # if prolif-guided mutations
@@ -220,7 +226,7 @@ def mutate_replicas_populations(db_fname,
                  f'duplicated_mol_rate: {duplicated_mol_rate} ')
 
     cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'protected_user_canon_ids',
-            'protected_fragment', 'parent_original_id']
+            'protected_fragment', 'parent_original_id', 'tanimoto']
     eadb.insert_db(db_fname=db_fname, data=prepared_data_to_db_list_new, cols=cols)
     logging.debug(f'fill new_replicas_population iteration finished:{n_iteration}')
 
@@ -284,6 +290,8 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
                   ncores=1,
                   smi_uniq_set_per_1_population=None,
                   timeout=70, #random_obj=None,
+                  min_tanimoto=None,
+                  max_tanimoto=None,
                   **kwargs):
     """
 
@@ -306,6 +314,20 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
     # n_attempt = 0
     # kwargs['replace_cycles'] = True
 
+    # load original parent molecule once for tanimoto filtering
+    original_parent_id = mol_to_mutate_withHs.GetProp('__parent') if mol_to_mutate_withHs.HasProp('__parent') else None
+    if original_parent_id is None:
+        original_parent_id = mol_to_mutate_withHs.GetProp('_Name')
+    original_parent_mol = None
+    # if (min_tanimoto is not None or max_tanimoto is not None) and original_parent_id:
+    try:
+        original_parent_mol = database.get_mols_from_db(id_list=[original_parent_id],
+                                                        id_term='id',
+                                                        db_fname=db_fname,
+                                                        from_block='mol')[0]
+    except Exception as e:
+        logging.warning(f'Could not load original parent {original_parent_id} for tanimoto filtering: {e}')
+
     mol_gen = _mutate_molecule(mol_to_mutate_withHs=mol_to_mutate_withHs, return_n_mol=return_n_mol,
                                batch_size=batch_size,  # max_size=max_size,
                                n_iteration=n_iteration,
@@ -318,6 +340,10 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
                                prefix=prefix,
                                timeout=timeout,
                                start_time=start_time,
+                               min_tanimoto=min_tanimoto,
+                               max_tanimoto=max_tanimoto,
+                               original_parent_mol=original_parent_mol,
+                               original_parent_id=original_parent_id,
                                # random_obj=random_obj,
                                **kwargs)
 
@@ -430,6 +456,10 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
                      sample_func=None,
                      timeout=70,
                      start_time=None,
+                     min_tanimoto=None,
+                     max_tanimoto=None,
+                     original_parent_mol=None,
+                     original_parent_id=None,
                      # random_obj=None,
                      **kwargs):
     """
@@ -506,14 +536,28 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
             mutated_mol = prepare_mutation(mol=mutated_mol, parent_mol=mol_to_mutate_withHs,
                                            protected_user_ids=protected_user_ids,
                                            tautomerization=tautomerization)
-            try:
-                data_to_insert_mol = run_with_timeout(timed(database.prep_data_for_insert, parent_smi),
-                                                      kwargs={'maxIsomers':1,
-                'max_mw':max_mw, 'max_rtb':max_rtb, 'max_logp':max_logp,
-                'max_tpsa':max_tpsa, 'prefix':prefix, 'parent_mol': mol_to_mutate_withHs,
-                'mol':mutated_mol, 'n':0, 'iteration':n_iteration}, timeout=5)
-            except TimeoutError:
-                logging.debug(f"Stereoisomer generation timed out! mol: {parent_smi}")
+            data_to_insert_mol = _run_in_subprocess(
+                timed(database.prep_data_for_insert, parent_smi),
+                kwargs={
+                    'maxIsomers': 1,
+                    'max_mw': max_mw,
+                    'max_rtb': max_rtb,
+                    'max_logp': max_logp,
+                    'max_tpsa': max_tpsa,
+                    'prefix': prefix,
+                    'parent_mol': mol_to_mutate_withHs,
+                    'mol': mutated_mol,
+                    'n': 0,
+                    'iteration': n_iteration,
+                    'parent_original_mol': original_parent_mol,
+                    'parent_original_id': original_parent_id
+                },
+                timeout=5,
+                task_name='prep_data_for_insert',
+                mol_id=parent_smi
+            )
+            if not data_to_insert_mol:
+                logging.debug(f"Stereoisomer generation timed out or failed! mol: {parent_smi}")
                 continue
 
             # data_to_insert_mol = timed(database.prep_data_for_insert)(
@@ -530,6 +574,15 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
             else:
                 data_to_insert_mol = data_to_insert_mol[0]
 
+            tanimoto_sim = data_to_insert_mol[12]
+            if original_parent_mol is not None:
+                if min_tanimoto is not None:
+                    if tanimoto_sim < min_tanimoto:
+                        continue
+                if max_tanimoto is not None:
+                    if tanimoto_sim > max_tanimoto:
+                        continue
+
             prepared_smi = data_to_insert_mol[2]
 
             if prepared_smi == mol_to_mutate_withHs.GetProp('__smi'):
@@ -539,13 +592,6 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
             if check_if_mol_is_dupl(smi=prepared_smi, smi_uniq_set=smi_uniq_set, return_dupl=return_duplicates):
                 duplicate_smi_list.append(prepared_smi)
                 continue
-
-            original_parent_id = mol_to_mutate_withHs.GetProp('__parent') if mol_to_mutate_withHs.HasProp('__parent') else None
-            if original_parent_id is None:
-                original_parent_id = mol_to_mutate_withHs.GetProp('_Name')
-
-            data_to_insert_mol = list(data_to_insert_mol)
-            data_to_insert_mol.append(original_parent_id)
 
             logging.debug(f"return mut res for {parent_smi} after {k} attempts in {round(time.time()-s, 3)}s")
             yield prepared_smi, list(data_to_insert_mol)
@@ -830,6 +876,8 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                            ncpu, db_fname, pool,
                            n_attempt=1, timeout=70,
                            # random_obj=None,
+                           min_tanimoto=None,
+                           max_tanimoto=None,
                            **kwargs):
     """
 
@@ -872,6 +920,8 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                                               # max_attempt=4,
                                               db_fname=db_fname,
                                               timeout=timeout,
+                                              min_tanimoto=min_tanimoto,
+                                              max_tanimoto=max_tanimoto,
                                               # random_ob=random_obj,
                                               **kwargs),
                                       mols_to_mutate_with_population_idx):
@@ -916,6 +966,8 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                                           smi_uniq_pool=smi_uniq_pool,
                                           ncpu=ncpu, n_attempt=2, db_fname=db_fname, pool=pool,
                                           timeout=25, #random_obj=random_obj,
+                                          min_tanimoto=min_tanimoto,
+                                          max_tanimoto=max_tanimoto,
                                           **kwargs)
         failed_mutations.extend(failed_new_mutations)
         result.extend(new_res)
@@ -969,19 +1021,26 @@ def __run_prolif_guided_mutations(replicas_populations, protein_prolif_pdb, pool
             if protected_user_ids:
                 mutated_res_dict = user_protected_atoms.assign_protected_ids_from_isotope(mutated_res_dict)
 
+            original_parent_id = best_mol.GetProp('__parent') if best_mol.HasProp('__parent') else None
+            if original_parent_id is None:
+                original_parent_id = best_mol.GetProp('_Name')
+            try:
+                original_parent_mol = database.get_mols_from_db(id_list=[original_parent_id],
+                                                                id_term='id',
+                                                                db_fname=db_fname,
+                                                                from_block='mol')[0]
+            except Exception:
+                original_parent_mol = best_mol
+
             try:
                 for d in pool.starmap(partial(database.prep_data_for_insert, iteration=n_iteration, max_rtb=max_rtb, max_mw=max_mw,
-                                           max_logp=max_logp, max_tpsa=max_tpsa, maxIsomers=1, prefix=None),
+                                           max_logp=max_logp, max_tpsa=max_tpsa, maxIsomers=1, prefix=None,
+                                           parent_original_mol=original_parent_mol,
+                                           parent_original_id=original_parent_id),
                                       supply_parent_child_mols(mutated_res_dict)):
                     data_to_insert_mol_list.extend(d)
             except Exception as e:
                 logging.warning(f'Prolif guided mutation: {e}')
-
-            # for rmsd calculation
-            original_parent_id = best_mol.GetProp('__parent') if best_mol.HasProp(
-                '_parent') else None
-            if original_parent_id is None:
-                original_parent_id = best_mol.GetProp('_Name')
 
             for data in data_to_insert_mol_list:
                 mutation_smi = data[2]
@@ -989,7 +1048,6 @@ def __run_prolif_guided_mutations(replicas_populations, protein_prolif_pdb, pool
                     population.mutation.append((population.best_mol_idx, mutation_smi))
                     if mutation_smi not in smi_uniq_set_per_1_population and not return_duplicates:
                         smi_uniq_pool.add(mutation_smi)
-                data.append(original_parent_id)
 
             logging.debug(f'Return {len(data_to_insert_mol_list)} prolif-guided mutations for {best_mol.GetProp("_Name")} mol')
 
@@ -1010,6 +1068,8 @@ def __mutate_replicas_population(replicas_populations,
                                  mode='mutation',
                                  batch_size=100,
                                 random_obj=None,
+                                 min_tanimoto=None,
+                                 max_tanimoto=None,
                                  **kwargs):
     """
 
@@ -1068,6 +1128,8 @@ def __mutate_replicas_population(replicas_populations,
                                       ncpu=ncpu, db_fname=db_fname,
                                        pool=pool, timeout=30,
                                        # random_obj=random_obj,
+                                       min_tanimoto=min_tanimoto,
+                                       max_tanimoto=max_tanimoto,
                                         **kwargs)
 
     for res in mut_res:

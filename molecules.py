@@ -5,6 +5,10 @@ import tempfile
 from collections import defaultdict
 
 import numpy as np
+try:
+    from rdkit.Chem import rdFingerprintGenerator
+except ImportError:
+    rdFingerprintGenerator = None
 from rdkit import DataStructs
 from rdkit import Chem
 from rdkit.Chem import AllChem
@@ -153,7 +157,7 @@ def get_rmsd_for_protected_part(child_mol, parent_mol):
 
     child_frag = retain_atoms(child_mol, keep_idx_list=child_protected_user_ids)
     parent_frag = retain_atoms(parent_mol, keep_idx_list=parent_protected_user_ids)
-    match_ids = child_frag.GetSubstructMatches(parent_frag, uniquify=False, useChirality=True)
+    match_ids = child_frag.GetSubstructMatches(parent_frag, uniquify=False, useChirality=True, maxMatches=100)
     logging.debug(f'match_ids: {match_ids}')
 
     best_rms = float('inf')
@@ -176,7 +180,7 @@ def get_rmsd(child_mol, parent_mol):
     """
     child_mol = neutralize_atoms(Chem.RemoveHs(child_mol))
     parent_mol = neutralize_atoms(Chem.RemoveHs(parent_mol))
-    match_ids = child_mol.GetSubstructMatches(parent_mol, uniquify=False, useChirality=True)
+    match_ids = child_mol.GetSubstructMatches(parent_mol, uniquify=False, useChirality=True, maxMatches=100)
     best_rms = float('inf')
 
     if not match_ids:
@@ -203,10 +207,24 @@ def get_rmsd(child_mol, parent_mol):
                 best_rms = rms
     return round(best_rms, 3)
 
-def calc_median_diversity(mols):
-    fps = [AllChem.GetMorganFingerprint(m, 2) for m in mols]
-    sim_values = []
-    for n in range(len(fps) - 1):
-        sim_values.extend(DataStructs.BulkTanimotoSimilarity(fps[n], fps[n + 1:]))
-    diversity_values = [1 - i for i in sim_values]
-    return round(np.median(diversity_values), 3)
+# def calc_median_diversity(mols):
+#     fps = [AllChem.GetMorganFingerprint(m, 2) for m in mols]
+#     sim_values = []
+#     for n in range(len(fps) - 1):
+#         sim_values.extend(DataStructs.BulkTanimotoSimilarity(fps[n], fps[n + 1:]))
+#     diversity_values = [1 - i for i in sim_values]
+#     return round(np.median(diversity_values), 3)
+
+
+def calc_tanimoto_similarity(child_mol, parent_mol, radius=2, nbits=2048):
+    """
+    Calculate Tanimoto similarity between a child molecule and its original parent.
+    Hydrogen atoms are removed before fingerprinting.
+    """
+    if child_mol is None or parent_mol is None:
+        return None
+    logging.warning(f'Calc tanimoto vs parent_mol: {parent_mol.GetProp("_Name")}')
+
+    child_fp = AllChem.GetMorganFingerprintAsBitVect(Chem.RemoveHs(child_mol), radius, nBits=nbits, useChirality=True)
+    parent_fp = AllChem.GetMorganFingerprintAsBitVect(Chem.RemoveHs(parent_mol), radius, nBits=nbits, useChirality=True)
+    return round(DataStructs.TanimotoSimilarity(child_fp, parent_fp), 3)

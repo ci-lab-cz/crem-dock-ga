@@ -16,7 +16,8 @@ from rdkit.Chem.Descriptors import MolWt
 from rdkit.Chem.rdMolDescriptors import CalcTPSA
 
 from auxiliary import calc_rtb
-from molecules import get_isomers, get_rmsd, get_rmsd_for_protected_part
+from molecules import (get_isomers, get_rmsd, get_rmsd_for_protected_part,
+                       calc_tanimoto_similarity)
 from scripts import plif
 from user_protected_atoms import get_canon_for_atom_idx, get_protected_canon_ids
 # import multiprocessing, logging; multiprocessing.log_to_stderr(logging.DEBUG)
@@ -49,6 +50,7 @@ def create_db(fname, args, args_to_save):
     cur.execute("ALTER TABLE mols ADD qed REAL")
     cur.execute("ALTER TABLE mols ADD rmsd REAL")
     cur.execute("ALTER TABLE mols ADD plif_sim REAL")
+    cur.execute("ALTER TABLE mols ADD tanimoto REAL")
     cur.execute("ALTER TABLE mols ADD protected_user_canon_ids TEXT DEFAULT NULL")
     cur.execute("ALTER TABLE mols ADD protected_fragment TEXT DEFAULT NULL")
     cur.execute("ALTER TABLE mols ADD protected_contrib_canon_ids TEXT DEFAULT NULL")
@@ -84,6 +86,20 @@ def add_genetic_columns(fname):
                 )""")
     conn.commit()
     conn.close()
+
+
+def ensure_column_exists(db_fname, table, column_name, column_def):
+    """
+    Add column if it is missing from table schema.
+    """
+    with sqlite3.connect(db_fname) as conn:
+        cur = conn.cursor()
+        cur.execute(f"PRAGMA table_info({table})")
+        existing_cols = [row[1] for row in cur.fetchall()]
+        if column_name not in existing_cols:
+            cur.execute(f"ALTER TABLE {table} ADD {column_name} {column_def}")
+            conn.commit()
+        cur.close()
 
 def save_genetic_params(fname, param):
     conn = sqlite3.connect(fname)
@@ -195,8 +211,9 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                              mol_rtb,
                              mol_logp,
                              mol_qed,
-                             mol_tpsa))
-        cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa']
+                             mol_tpsa,
+                             1.0))
+        cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'tanimoto']
     elif fname.lower().endswith('.sdf') or fname.lower().endswith('.mol'):
         make_docking = False
         for i, mol in enumerate(Chem.SDMolSupplier(fname, removeHs=False)):
@@ -224,9 +241,10 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                              Chem.MolToMolBlock(mol),  # source_mol_block
                              # Chem.MolToMolBlock(mol), #source_mol_block
                              protected_user_canon_ids,
-                             protected_fragment_smiles))
+                             protected_fragment_smiles,
+                             1.0))
         cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'source_mol_block',
-                'protected_user_canon_ids', 'protected_fragment']
+                'protected_user_canon_ids', 'protected_fragment', 'tanimoto']
     else:
         raise ValueError('input file with fragments has unrecognizable extension. '
                          'Only SMI, SMILES and SDF are allowed.')
@@ -348,7 +366,8 @@ def calc_properties_for_filter(mol):
     tpsa = round(CalcTPSA(mol), 2)
     return mw, rtb, logp, tpsa
 
-def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_logp, max_tpsa, prefix, maxIsomers=1):
+def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_logp, max_tpsa, prefix,
+                         parent_original_mol=None, parent_original_id=None, maxIsomers=1):
     """
 
     :param parent_mol:
@@ -378,10 +397,21 @@ def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_log
                 child_protected_canon_user_id, child_protected_user_id = get_protected_canon_ids(m)
                 child_protected_canon_user_id = ','.join(map(str, child_protected_canon_user_id))
                 protected_fragment_smiles = Chem.MolFragmentToSmiles(m, child_protected_user_id)
+            tanimoto_sim = None
+            if parent_original_mol is not None:
+                tanimoto_sim = calc_tanimoto_similarity(m, parent_original_mol)
+            elif parent_original_id is None:
+                tanimoto_sim = 1.0
+
+            # if min_tanimoto is not None and (tanimoto_sim is None or tanimoto_sim < min_tanimoto):
+            #     continue
+            # if max_tanimoto is not None and (tanimoto_sim is None or tanimoto_sim > max_tanimoto):
+            #     continue
 
             data.append((mol_id, iteration, Chem.MolToSmiles(Chem.RemoveHs(m), isomericSmiles=True),
                          parent_mol.GetProp('_Name'), mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa,
-                         child_protected_canon_user_id, protected_fragment_smiles))
+                         child_protected_canon_user_id, protected_fragment_smiles,
+                         parent_original_id, tanimoto_sim))
     return data
 
 
@@ -543,7 +573,9 @@ def insert_random_starting_structures_to_db(conn, fname, out_dbname, prefix):
     cur = conn.cursor()
     cur.execute(f"""UPDATE mols
                              SET 
-                                 rmsd = 0
+                                 rmsd = 0,
+                                 tanimoto = 1,
+                                 parent_original_id = COALESCE(parent_original_id, id)
                              WHERE
                                  parent_id is NULL
                           """)
@@ -607,7 +639,7 @@ def get_mols_from_db(id_list, id_term='smi', add_sql=None, conn=None, db_fname=N
         cur = _conn.cursor()
     sql = (f'SELECT id, smi, protected_user_canon_ids, mw, mol_fitness, docking_score, '
            f'mol_atom_contribution_map, protected_contrib_canon_ids, mol_block, '
-           f'parent_original_id FROM mols WHERE {id_term} IN ({",".join("?" * len(id_list))})')
+           f'parent_original_id, tanimoto FROM mols WHERE {id_term} IN ({",".join("?" * len(id_list))})')
     if isinstance(add_sql, str) and add_sql:
         sql += add_sql
     mols = []
@@ -642,6 +674,8 @@ def get_mols_from_db(id_list, id_term='smi', add_sql=None, conn=None, db_fname=N
             m.SetProp('_protected_contrib_canon_ids', items[7])
         if items[9] is not None:
             m.SetProp('__parent', items[9])
+        if items[10] is not None:
+            m.SetDoubleProp('_tanimoto', float(items[10]))
 
         # if items[8] is not None:
         #     m.SetProp('_mol_block', items[8])
@@ -711,4 +745,3 @@ def parse_config(config_fname):
         config = yaml.safe_load(f)
 
     return config
-
