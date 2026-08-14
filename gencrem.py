@@ -63,14 +63,18 @@ class GeneticAlgorithm(object):
                  min_tanimoto=0, max_tanimoto=None, prefix=None, dock_program='vina',
                  ncpu=1, return_duplicates=True, max_lifetime=10, gen_mode='parallel',
                  norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplicate',
-                 n_iter_converged=5, no_contrib=False, verbose=False, seed=None):
+                 n_iter_converged=5, no_contrib=False, verbose=False, seed=None,
+                 max_n_mols=None):
         """Instantiate the Genetic Algorithm.
         :type dock_program: gnina or vina
         :param  source_fname: SMILES or SDF with 3D coordinates
         :param  out_dbname:
         :param crem_dbname: path to DB file with fragment replacements
         :param population_replicas: int Number of replicas of populations
-        :param generations: int number of generations to evolve
+        :param generations: int number of generations to evolve. Can be None if max_n_mols is set,
+         then the number of iterations is not limited
+        :param max_n_mols: int number of generated molecules to be saved in DB to stop the run.
+         If None, the run is stopped after the given number of generations
         :param mutation_rate: float rate of mutation operation from 0 to 1
         :param elitism: bool always copy the best fitted molecule to the new replicas_populations
          (replace first random molecule in the new replicas_populations)
@@ -114,6 +118,12 @@ class GeneticAlgorithm(object):
 
         self.population_replicas = 1
         self.generations = generations
+        self.max_n_mols = max_n_mols
+        if self.generations is None and self.max_n_mols is None:
+            raise ValueError('The stop criterion is not defined. Set the number of generations (generations) '
+                             'and/or the number of molecules to be saved in DB (max_n_mols).')
+        self.n_iter_no_new_mols_count = 0
+        self.n_saved_mols = 0
         self.mutation_rate = mutation_rate
         # self.elitism = elitism
         # self.maximise_fitness = maximise_fitness
@@ -1143,6 +1153,50 @@ class GeneticAlgorithm(object):
             #     self.pool.close()
             #     self.pool.join()
 
+    def get_n_saved_mols(self):
+        """Return the number of generated molecules stored in the output DB.
+        Starting structures are not counted.
+        """
+        conn = self.get_conn()
+        try:
+            return database.get_n_saved_mols(conn=conn)
+        finally:
+            conn.close()
+
+    def __stop_by_n_saved_mols(self):
+        """Check whether the requested number of molecules (max_n_mols) has been saved in DB.
+        The run is also stopped if no new molecules were saved for the last --n_iter_converged iterations,
+        because in this case the requested number of molecules can never be reached.
+        :return: bool True if the run should be stopped
+        """
+        n_saved_mols = self.get_n_saved_mols()
+        n_new_mols = n_saved_mols - self.n_saved_mols
+        self.n_saved_mols = n_saved_mols
+        logging.info(f'Iteration {self.n_iteration}: {n_new_mols} new molecules were saved in DB. '
+                     f'Total: {n_saved_mols} of {self.max_n_mols} requested molecules')
+
+        if n_saved_mols >= self.max_n_mols:
+            logging.warning(f'The requested number of molecules has been saved in DB: '
+                            f'{n_saved_mols} of {self.max_n_mols}. '
+                            f'Best score: {self.get_best_dock_score()}. '
+                            f'Stop run after {self.n_iteration} iterations')
+            return True
+
+        if n_new_mols > 0:
+            self.n_iter_no_new_mols_count = 0
+        else:
+            self.n_iter_no_new_mols_count += 1
+            if self.n_iter_no_new_mols_count >= self.n_iter_converged:
+                logging.warning(f'No new molecules were saved in DB for the last '
+                                f'{self.n_iter_no_new_mols_count} iterations, '
+                                f'therefore the requested number of molecules ({self.max_n_mols}) cannot be reached. '
+                                f'Only {n_saved_mols} molecules were saved. '
+                                f'Best score: {self.get_best_dock_score()}. '
+                                f'Stop run after {self.n_iteration} iterations')
+                return True
+
+        return False
+
     def run(self, rescore_only=False, ignore_source_3d=False, **kwargs):
         """
         :param rescore_only: bool
@@ -1206,12 +1260,28 @@ class GeneticAlgorithm(object):
                 # self.pool.join()
                 # _POOL = None
 
-            for self.n_iteration in range(self.n_iteration + 1, self.generations + 1):
+            if self.max_n_mols is not None:
+                self.n_saved_mols = self.get_n_saved_mols()
+                if self.n_saved_mols >= self.max_n_mols:
+                    logging.warning(f'{self.n_saved_mols} molecules are already stored in DB, which is not less than '
+                                    f'the requested number of molecules ({self.max_n_mols}). '
+                                    f'No iterations will be run.')
+                    return
+
+            if self.generations is not None:
+                iterations = range(self.n_iteration + 1, self.generations + 1)
+            else:
+                # the run is limited by the number of saved molecules only
+                iterations = itertools.count(self.n_iteration + 1)
+
+            for self.n_iteration in iterations:
                 # self.pool = get_pool(ncpu=self.ncpu)
                 s = time.time()
                 logging.info(f'Start Iteration {self.n_iteration} ')
                 self.create_next_generation(**kwargs)
                 logging.info(f'Iteration {self.n_iteration} has been completed in {round(time.time() - s, 1)} s')
+                if self.max_n_mols is not None and self.__stop_by_n_saved_mols():
+                    break
                 if self.stop_if_converged and (
                         (self.convergence_method == 'duplication' and self.duplication_mol_rate_iter_count >= self.n_iter_converged)
                         or (self.convergence_method == 'improvement' and self.duplication_mol_rate_iter_count >= 10)):
@@ -1532,10 +1602,21 @@ def main():
                               'The user preset value will be ignored for the molecules with no replacements with such parameters.')
 
     parser2 = parser.add_argument_group('Genetic parameters')
-    parser2.add_argument('--n_iteration', type=int, default=5, required=False,
-                         help='Number of generations to evolve.'
+    parser2.add_argument('--n_iteration', type=int, default=None, required=False,
+                         help='Number of generations to evolve (5 by default).'
                               'If you want to continue from the previous last iteration (out db argument should be the '
-                              'same as previous run) set the total number of generations you want to perform')
+                              'same as previous run) set the total number of generations you want to perform. '
+                              'If --n_mols is used and this argument is omitted, the number of generations '
+                              'is not limited and the run is stopped by the number of generated molecules only')
+    parser2.add_argument('--n_mols', type=int, default=None, required=False,
+                         help='Number of generated molecules to be saved in the output DB to stop the run. '
+                              'The run is stopped after the first iteration in which the total number of generated '
+                              'molecules stored in the output DB (molecules of the previous runs on the same DB are '
+                              'counted as well) reaches this value, therefore the final number of molecules can be '
+                              'slightly greater. If --n_iteration is supplied as well, the run is stopped by '
+                              'whichever criterion is reached first. The run is also stopped if no new molecules were '
+                              'saved for the last --n_iter_converged iterations. By default, the run is stopped by '
+                              'the number of generations')
     parser.add_argument('--population_size', type=int, default=20, required=False,
                         help='Size of a replicas_populations')
     parser2.add_argument('--population_replicas', type=int, default=1, choices=[1], required=False,
@@ -1653,6 +1734,14 @@ def main():
                                   logging.StreamHandler()])
     RDLogger.DisableLog('rdApp.*')
 
+    if args.n_iteration is not None and args.n_iteration < 1:
+        raise ValueError(f'The number of generations should be a positive number: {args.n_iteration}')
+    if args.n_mols is not None and args.n_mols < 1:
+        raise ValueError(f'The number of molecules to be saved in DB should be a positive number: {args.n_mols}')
+    if args.n_iteration is None and args.n_mols is None:
+        # keep the previous default stop criterion if none of them was supplied
+        args.n_iteration = 5
+
     if os.path.isfile(args.output):
         logging.info('Output db is already existed')
         args_dict, tmpfiles = eadb.restore_setup_from_db(args.output)
@@ -1662,10 +1751,14 @@ def main():
         # allow update of only given arguments
         supplied_args = tuple(arg for arg in supplied_args if arg in ['output', 'db',
                                                                       'hostfile', 'ncpu',
-                                                                      'n_iteration'])
+                                                                      'n_iteration', 'n_mols'])
         for arg in supplied_args:
             del args_dict[arg]
         args.__dict__.update(args_dict)
+        if 'n_mols' in supplied_args and 'n_iteration' not in supplied_args:
+            # continue the previous run with the molecule number criterion only,
+            # otherwise the stored number of generations would be applied
+            args.n_iteration = None
         if args.population_replicas != 1:
             raise ValueError('Multiple populations per run are no longer supported. '
                              'Stored population_replicas value must be 1.')
@@ -1718,6 +1811,7 @@ def main():
     g = GeneticAlgorithm(source_fname=args.input_frags, out_dbname=args.output,
                          tautomerization=not args.no_tautomerization,
                          generations=args.n_iteration,
+                         max_n_mols=args.n_mols,
                          mol_dock_func=mol_dock, priority_func=pred_dock_time,
                          config=args.config, population_replicas=args.population_replicas,
                          elitism=args.elitism,

@@ -494,6 +494,19 @@ def get_mols(conn, mol_ids):
     return mols
 
 
+def get_n_saved_mols(conn):
+    """
+    Returns the number of generated molecules stored in DB.
+    Starting structures (parent_id IS NULL) are not counted.
+    :param conn:
+    :return: int number of generated molecules in DB
+    """
+    cur = conn.cursor()
+    n_mol = list(cur.execute("SELECT COUNT(*) FROM mols WHERE parent_id IS NOT NULL"))[0][0]
+    cur.close()
+    return n_mol
+
+
 def get_last_iter_from_db(db_fname):
     """
     Returns last iteration number
