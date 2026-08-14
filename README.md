@@ -32,7 +32,7 @@ conda activate gencrem
 ```
 
 ```
-pip install git+https://github.com/drrdom/crem.git
+pip install crem==0.2.17
 pip install git+https://github.com/ci-lab-cz/easydock.git
 
 git clone https://github.com/ci-lab-cz/crem-dock-ga.git
