@@ -33,11 +33,17 @@ conda activate gencrem
 ```
 
 ```
-pip install git+https://github.com/drrdom/crem.git
+pip install crem==0.2.17
 pip install git+https://github.com/ci-lab-cz/easydock.git
 
 git clone https://github.com/ci-lab-cz/crem-dock-ga.git
 ```
+
+> [!IMPORTANT]
+> **CReM version.** Use `crem==0.2.17`.
+> - `crem>=0.3` builds mutated molecules with `molzip` instead of RDKit reactions, so the products no longer carry the `react_atom_idx` property. The protected atoms of a parent (`protected_user_ids`, see [Preserve the substructure/scaffold of the input molecule](#preserve-the-substructurescaffold-of-the-input-molecule)) can then not be transferred to its children: the run works, but the molecules are stored **without** protected atoms and the scaffold is not preserved (a warning is written for every such molecule).
+>
+> EasyDock 1.2.0 and newer versions with the `easydock.dock` layout are both supported.
 For protonation, install the required packages (MolGPKA, UNI-PKA, etc.) from the [easydock installation page](https://github.com/ci-lab-cz/easydock).
 
 ## Usage
@@ -145,7 +151,8 @@ Easydock parameters:
   --protonation PROTONATION
                         Choose a protonation program supported by EasyDock. (default: None)
   --protein_h protein.pdb
-                        PDB file with the same protein as for docking, but it should have all hydrogens explicit. Required for PLIF detection. (default: None)
+                        PDB file with the same protein as for docking, but it should have all hydrogens explicit. Required for PLIF detection (--plif) and for the
+                        atom contribution calculation, which is enabled unless --no_contrib is used. (default: None)
   --program STRING      name of a docking program supported by EasyDock
   --config FILENAME     YAML file with parameters used by the docking program (e.g., vina.yml or gnina.yml). vina.yml: protein path to a PDBQT file with a protein;
                         protein_setup: path to a text file with binding-site coordinates. (default: None)

@@ -26,7 +26,9 @@ def chunk(iterable, nchunks):
     :param nchunks: number of chunks
     :return: iterator over chunks
     """
-    return iter(partial(take, len(iterable) // nchunks, iter(iterable)), [])
+    # FIX M1: at least one item per chunk, small inputs were dropped. See FIXES.md
+    chunk_size = max(1, len(iterable) // nchunks)
+    return iter(partial(take, chunk_size, iter(iterable)), [])
 
 
 def filter_by_plif(mols, plif_ref, protein_fname, threshold=1):

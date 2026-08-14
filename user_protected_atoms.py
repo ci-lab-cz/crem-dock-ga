@@ -84,6 +84,9 @@ def get_canon_for_atom_idx(mol, idx):
 
 def get_child_protected_atom_ids(mol, protected_parent_ids):
     """
+    Transfer the protected atoms of a parent molecule to a molecule generated from it by CReM.
+
+    REQUIRES CReM <= 0.2.17 - see D1 in FIXES.md before upgrading CReM.
 
     :param mol:
     :param protected_parent_ids: list[int]
@@ -96,6 +99,8 @@ def get_child_protected_atom_ids(mol, protected_parent_ids):
         if a.HasProp('react_atom_idx') and int(a.GetProp('react_atom_idx')) in protected_parent_ids:
             protected_product_ids.append(a.GetIdx())
     return sorted(protected_product_ids)
+
+# TODO (CReM upgrade): the transfer works only with CReM <= 0.2.17 - see D1 in FIXES.md
 
 
 def get_protected_canon_ids(mol, prop_name='protected_crem'):

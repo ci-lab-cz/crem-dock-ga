@@ -24,7 +24,8 @@ def get_isomers(mol, maxIsomers=1):
     try:
         isomers = tuple(EnumerateStereoisomers(mol, options=opts))
     except RuntimeError:
-        for bond in mol[1].GetBonds():
+        # FIX F6: iterate the molecule itself, a Mol is not subscriptable. See FIXES.md
+        for bond in mol.GetBonds():
             if bond.GetStereo() == Chem.BondStereo.STEREOANY:
                 bond.SetStereo(Chem.rdchem.BondStereo.STEREONONE)
         isomers = tuple(EnumerateStereoisomers(mol, options=opts))
@@ -223,7 +224,8 @@ def calc_tanimoto_similarity(child_mol, parent_mol, radius=2, nbits=2048):
     """
     if child_mol is None or parent_mol is None:
         return None
-    logging.warning(f'Calc tanimoto vs parent_mol: {parent_mol.GetProp("_Name")}')
+    # FIX M6: WARNING -> DEBUG, written per molecule. See FIXES.md
+    logging.debug(f'Calc tanimoto vs parent_mol: {parent_mol.GetProp("_Name")}')
 
     child_fp = AllChem.GetMorganFingerprintAsBitVect(Chem.RemoveHs(child_mol), radius, nBits=nbits, useChirality=True)
     parent_fp = AllChem.GetMorganFingerprintAsBitVect(Chem.RemoveHs(parent_mol), radius, nBits=nbits, useChirality=True)

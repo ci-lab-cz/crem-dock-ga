@@ -1,4 +1,5 @@
 import argparse
+import importlib
 import itertools
 import logging
 import math
@@ -41,6 +42,18 @@ RDLogger.DisableLog('rdApp.warning')   # hides all RDKit warnings
 import multiprocessing.pool as mp_pool
 
 
+
+
+def _import_easydock_dock_module(name):
+    """Import an easydock docking backend module by name.
+
+    FIX C1: easydock moved its docking backends to easydock.dock.<name>; the old flat layout
+    is kept as a fallback. See FIXES.md
+    """
+    try:
+        return importlib.import_module(f'easydock.dock.{name}')
+    except ImportError:
+        return importlib.import_module(f'easydock.{name}')
 
 
 def _worker_init():
@@ -108,7 +121,7 @@ class GeneticAlgorithm(object):
 
         self.tautomerization = tautomerization
 
-        self.tanimoto_cutoff = min_tanimoto
+        # FIX M4: unused self.tanimoto_cutoff removed. See FIXES.md
         self.min_tanimoto_filter = min_tanimoto if min_tanimoto and min_tanimoto > 0 else None
         self.max_tanimoto_filter = max_tanimoto if max_tanimoto is not None else None
 
@@ -312,24 +325,27 @@ class GeneticAlgorithm(object):
                           f'dock_in_parallel: {dock_in_parallel} ')
 
             if not rescore_only:
-                config = database.parse_config(self.config)
+                # FIX C5: relative file names of the config are resolved before the temporary copy. See FIXES.md
+                config = database.resolve_config_paths(database.parse_config(self.config), self.config)
                 if self.dock_program == 'vina-gpu':
                     dock_in_parallel = 2   #gpu
                 else:
                     config['ncpu'] = ncpu_per_complex + 4
 
+                # FIX F14: initialised before the try because the finally uses them. See FIXES.md
+                tmp_config_fname, n = None, 0
                 try:
                     with tempfile.NamedTemporaryFile(suffix='tmp.yml',
                                                      dir=os.path.dirname(self.out_dbname), mode='w',
                                                      encoding='utf-8', delete=False) as tmp_config_file:
+                        tmp_config_fname = tmp_config_file.name
                         yaml.dump(config, tmp_config_file)  # , default_flow_style = False)
 
-                        logging.debug(f'config: {config} {tmp_config_file.name}')
+                        logging.debug(f'config: {config} {tmp_config_fname}')
 
-                        n = 0
                         for mol_id, res in docking(mols,
                                                    dock_func=self.mol_dock_func,
-                                                   dock_config=tmp_config_file.name,
+                                                   dock_config=tmp_config_fname,
                                                    priority_func=self.priority_func,
                                                    ncpu=dock_in_parallel,
                                                    dask_client=self.dask_client):
@@ -337,7 +353,8 @@ class GeneticAlgorithm(object):
                             if res:
                                 eadb.update_db(db_conn=conn, mol_id=mol_id, data=res)
                 finally:
-                    os.remove(tmp_config_file.name)
+                    if tmp_config_fname is not None and os.path.isfile(tmp_config_fname):
+                        os.remove(tmp_config_fname)
                     logging.debug(f'Iteration {self.n_iteration} end docking for {n} mols '
                                   f'in {round(time.time() - s, 3)} s')
 
@@ -353,6 +370,8 @@ class GeneticAlgorithm(object):
 
                 n = 0
                 ctx = get_context("fork")
+                # FIX C3: easydock renamed the pose column pdb_block -> raw_block. See FIXES.md
+                raw_block_column = database.get_raw_block_column(conn)
                 with ctx.Pool(min(len(mols), self.ncpu)) as p:
                     for mol_id, res in p.imap_unordered(
                             partial(rescore_mol_dock_func, config=self.config, ligand_pdbqt_string=False,
@@ -360,6 +379,9 @@ class GeneticAlgorithm(object):
                             mols, chunksize=1):
                         n += 1
                         if res:
+                            if raw_block_column is not None and raw_block_column != 'pdb_block' \
+                                    and 'pdb_block' in res:
+                                res[raw_block_column] = res.pop('pdb_block')
                             eadb.update_db(db_conn=conn, mol_id=mol_id, data=res)
 
                     logging.debug(f'Iteration {self.n_iteration} end rescoring docking for {n} mols')
@@ -555,7 +577,8 @@ class GeneticAlgorithm(object):
                     with tempfile.NamedTemporaryFile(suffix=input_suffix,
                                                      dir=os.path.dirname(self.out_dbname), mode='w',
                                                      encoding='utf-8', delete=False) as tmp:
-                        if input_suffix in ['.smi', 'smiles']:
+                        # FIX F10: the dot was missing in '.smiles', such input was silently lost. See FIXES.md
+                        if input_suffix in ['.smi', '.smiles']:
                             tmp.writelines([''.join(random_set)])
                         elif input_suffix == '.sdf':
                             writer = Chem.SDWriter(tmp.name)
@@ -799,17 +822,23 @@ class GeneticAlgorithm(object):
                 scoring=self.dock_scoring, pool=self.pool, norm_func=self.norm_func)
 
             if len(mols_with_fitness) <= n_required_mols:
-                self.initial_data = mols_with_fitness[:, 0]
+                self.initial_data = list(mols_with_fitness[:, 0])
             else:
-                if round(sum(mols_with_fitness[:, 1]), 3) != 1:
-                    probs = np.array(mols_with_fitness[:, 1] / sum(mols_with_fitness[:, 1])).astype(float)
+                # FIX F5: probabilities must be cast to float and normalized. See FIXES.md
+                probs = np.asarray(mols_with_fitness[:, 1], dtype=float)
+                probs_sum = probs.sum()
+                if probs_sum > 0:
+                    probs = probs / probs_sum
                 else:
-                    probs = mols_with_fitness[:, 1]
+                    logging.warning('All fitness values of the initial candidates are 0. '
+                                    'Molecules are selected uniformly.')
+                    probs = np.full(len(probs), 1 / len(probs))
 
                 selected_idxs = self.random_object.choice(range(len(mols_with_fitness)),
                                                           size=n_required_mols, replace=False, p=probs)
 
-                self.initial_data = mols_with_fitness[selected_idxs, 0]
+                # FIX F4: kept as a list, it is extended below. See FIXES.md
+                self.initial_data = list(mols_with_fitness[selected_idxs, 0])
 
             if len(self.terms) > 0:
                 logging.debug(
@@ -834,12 +863,15 @@ class GeneticAlgorithm(object):
             N = len(self.initial_data)
             k = max(0, n_required_mols - N)
 
-            # With replacement (duplicates allowed)
-            idxs_to_duplicate = self.random_object.integers(0, N, size=k, dtype=np.intp)
-            # ids_to_duplicate = self.random_object.choice(range(len(mols_from_db)),
-                                        # size=n_required_mols - len(self.initial_data), replace=True)
-
-            self.initial_data.extend(np.array(mols_from_db)[idxs_to_duplicate])
+            # FIX F4: indexes over mols_from_db, list kept, molecules copied. See FIXES.md
+            self.initial_data = list(self.initial_data)
+            if not mols_from_db:
+                logging.warning('No docked molecule could be read from DB to fill the initial '
+                                f'population. It stays smaller than requested: {N} < {n_required_mols}')
+            else:
+                # With replacement (duplicates allowed)
+                idxs_to_duplicate = self.random_object.integers(0, len(mols_from_db), size=k, dtype=np.intp)
+                self.initial_data.extend([Chem.Mol(mols_from_db[i]) for i in idxs_to_duplicate])
 
 
             # logging.debug(f'Select init mols from db: {[i.GetProp("_docking_score") for i in mols_to_add]}')
@@ -1308,23 +1340,26 @@ class GeneticAlgorithm(object):
         cur = conn.cursor()
         smi_failed_docking = list(chain.from_iterable(cur.execute(
             f"SELECT smi FROM mols WHERE iteration = {self.n_iteration} AND docking_score IS NULL")))
-        cur.close()
+        cur.close()  # FIX M5: was closed twice. See FIXES.md
         if smi_failed_docking:
             logging.warning(f'Warning. There are molecules which cannot be docked: '
                             f'{", ".join(smi_failed_docking)} from the Iteration {self.n_iteration} '
                             f'It will be replaced by random mols from the current population.\n')
+            # FIX F1: no randrange on a numpy Generator, the old loop replaced nothing and could not end. See FIXES.md
+            smi_failed_docking_set = set(smi_failed_docking)
             for population in self.current_replicas_populations:
                 for idx, chromosome in enumerate(population.chromosomes):
-                    if chromosome.GetProp('__smi') in smi_failed_docking:
-                        random_dupl_mol_idx = idx
-                        while random_dupl_mol_idx == idx:
-                            random_idx = self.random_object.randrange(len(population.chromosomes))
-                            if population.chromosomes[random_dupl_mol_idx].GetProp('__smi') not in smi_failed_docking:
-                                random_dupl_mol_idx = random_idx
-
-
-                        population.chromosomes[idx] = Chem.Mol(population.chromosomes[random_dupl_mol_idx])
-        cur.close()
+                    if chromosome.GetProp('__smi') in smi_failed_docking_set:
+                        docked_idxs = [i for i, mol in enumerate(population.chromosomes)
+                                       if i != idx and mol.GetProp('__smi') not in smi_failed_docking_set]
+                        if not docked_idxs:
+                            logging.warning(f'No successfully docked molecule is left in population '
+                                            f'{population.n} to replace {chromosome.GetProp("_Name")} '
+                                            f'({chromosome.GetProp("__smi")}) at the Iteration '
+                                            f'{self.n_iteration}. The molecule is kept as is.')
+                            continue
+                        replacement_idx = int(self.random_object.choice(docked_idxs))
+                        population.chromosomes[idx] = Chem.Mol(population.chromosomes[replacement_idx])
 
     def best_population(self):
         """Return the chromosome with the best fitness in the current
@@ -1506,8 +1541,7 @@ def fitness_gene(terms, sigmoid_param_dict, terms_to_minimize,
         if term_key == 'plif_sim':
             value_scaled = dynamic_fitness.scale_plif_sim(x=value, plif_map=plif_map)
             # value_scaled = dynamic_fitness.scale_plif(x=value, plif_map=plif_map, k=3)
-        elif term_key == 'tanimoto':
-            value_scaled = max(value, 1e-08)
+        # FIX M4: unreachable 'tanimoto' branch removed, it is only a filter. See FIXES.md
         else:
             value_scaled = max(logistic_func(value,
                                              k=sigmoid_param_dict[term_key]['curve_rate'],
@@ -1707,7 +1741,9 @@ def main():
                          help='choose a protonation program supported by EasyDock.')
     parser4.add_argument('--protein_h', metavar='protein.pdb', required=False, type=filepath_type,
                          help='PDB file with the same protein as for docking, but it should have all hydrogens explicit.'
-                              'Required for PLIF detection.')
+                              # FIX F13: also required for the atom contribution. See FIXES.md
+                              'Required for PLIF detection (--plif) and for the atom contribution '
+                              'calculation, which is enabled unless --no_contrib is used.')
     parser4.add_argument('--program', metavar='STRING', default='vina',
                          required=False, choices=['vina', 'qvina', 'vina-gpu', 'gnina'],
                          help='name of a docking program. Choices: vina (default), gnina.')
@@ -1742,6 +1778,10 @@ def main():
         # keep the previous default stop criterion if none of them was supplied
         args.n_iteration = 5
 
+    # FIX C5: the run uses a copy of the config with absolute file names. See FIXES.md
+    if args.config is not None:
+        args.config = database.write_resolved_config(args.config)
+
     if os.path.isfile(args.output):
         logging.info('Output db is already existed')
         args_dict, tmpfiles = eadb.restore_setup_from_db(args.output)
@@ -1749,9 +1789,11 @@ def main():
         # allowed command line args have precedence over stored ones, others will be ignored
         supplied_args = get_supplied_args(parser)
         # allow update of only given arguments
+        # FIX C5: --config may be updated on a restart. See FIXES.md
         supplied_args = tuple(arg for arg in supplied_args if arg in ['output', 'db',
                                                                       'hostfile', 'ncpu',
-                                                                      'n_iteration', 'n_mols'])
+                                                                      'n_iteration', 'n_mols',
+                                                                      'config'])
         for arg in supplied_args:
             del args_dict[arg]
         args.__dict__.update(args_dict)
@@ -1763,8 +1805,11 @@ def main():
             raise ValueError('Multiple populations per run are no longer supported. '
                              'Stored population_replicas value must be 1.')
         iteration = database.get_last_iter_from_db(args.output)
+        # FIX F3: reachable now, get_last_iter_from_db returns None for an empty DB. See FIXES.md
         if iteration is None:
-            raise IOError("The last iteration could not be retrieved from the database. Please check it.")
+            raise IOError(f'The last iteration could not be retrieved from {args.output}: the DB '
+                          f'contains no molecules. Remove the DB to start a new run or check that '
+                          f'the correct output DB was supplied.')
         # make_docking = True
         logging.info(f'Start iteration from Iteration {iteration - 1} ')
 
@@ -1776,10 +1821,26 @@ def main():
 
     database.ensure_column_exists(args.output, 'mols', 'tanimoto', 'REAL')
 
-    # if (args.plif is not None and
-    if args.protein_h is None or not os.path.isfile(args.protein_h):
-        raise FileNotFoundError('PLIF pattern was specified but the protein file is missing or was not supplied. '
-                                'Calculation was aborted.')
+    # FIX C5: a config with missing files is reported at startup. See FIXES.md
+    if args.config is not None:
+        missing_config_files = database.get_missing_config_files(args.config)
+        if missing_config_files:
+            raise FileNotFoundError(
+                'The docking config refers to files which do not exist: '
+                + ', '.join(f'{key} = {value}' for key, value in missing_config_files)
+                + '. Supply a valid config with --config.')
+
+    # FIX F13: required exactly for --plif and for the atom contribution. See FIXES.md
+    if args.plif is not None or not args.no_contrib:
+        if args.protein_h is None or not os.path.isfile(args.protein_h):
+            required_by = []
+            if args.plif is not None:
+                required_by.append('PLIF detection (--plif)')
+            if not args.no_contrib:
+                required_by.append('atom contribution calculation (disable it with --no_contrib)')
+            raise FileNotFoundError(f'--protein_h is required for {" and ".join(required_by)}, '
+                                    f'but the protein file is missing or was not supplied: '
+                                    f'{args.protein_h}. Calculation was aborted.')
     if args.plif is not None and args.plif_map is not None:
         assert len(args.plif)+1 == len(args.plif_map), ('PLIF pattern was specified and specific plif scale map was provided but the number of scaled values '
                                                           f'is less then number of possible plifs similarities values: {len(args.plif)+1}')
@@ -1793,17 +1854,14 @@ def main():
     else:
         dask_client = None
 
-    if args.program == 'vina':
-        from easydock.vina_dock import mol_dock, pred_dock_time
-    elif args.program == 'gnina':
-        from easydock.gnina_dock import mol_dock
-        from easydock.vina_dock import pred_dock_time
-    elif args.program == 'vina-gpu':
-        from easydock.vinagpu_dock import mol_dock
-        from easydock.vina_dock import pred_dock_time
-    elif args.program == 'qvina':
-        from easydock.qvina_dock import mol_dock
-        from easydock.vina_dock import pred_dock_time
+    # FIX C1: docking backends moved to easydock.dock, pred_dock_time only in vina_dock. See FIXES.md
+    if args.program in ('vina', 'gnina', 'vina-gpu', 'qvina'):
+        module_name = {'vina': 'vina_dock',
+                       'gnina': 'gnina_dock',
+                       'vina-gpu': 'vinagpu_dock',
+                       'qvina': 'qvina_dock'}[args.program]
+        mol_dock = _import_easydock_dock_module(module_name).mol_dock
+        pred_dock_time = _import_easydock_dock_module('vina_dock').pred_dock_time
     else:
         raise ValueError(f'Incorrect docking program argument was supplied: {args.program}')
 

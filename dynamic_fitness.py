@@ -18,7 +18,8 @@ def update_fitness_with_docking(docking_value_scaled, mol_fitness, n):
     dock_fitness_value_scale_sqrt = np.sqrt(docking_value_scaled)
     full_fitness_value = add_fitness_term(mol_fitness=mol_fitness, n=n,
                                         value_scaled_new=dock_fitness_value_scale_sqrt)
-    logging.warning(f'Scaling: docking_value_scaled:{docking_value_scaled} mol_fitness:{mol_fitness} full:{full_fitness_value}')
+    # FIX M6: WARNING -> DEBUG, written per molecule. See FIXES.md
+    logging.debug(f'Scaling: docking_value_scaled:{docking_value_scaled} mol_fitness:{mol_fitness} full:{full_fitness_value}')
 
     return full_fitness_value
 
@@ -161,7 +162,8 @@ def calculate_full_fitness(parents_and_children_list, n_mol_fitness_terms, scori
         docking_scores.append(round(m.GetDoubleProp('_docking_score'), 3))
 
     if not docking_scores:
-        return []
+        # FIX F8: return an indexable empty result. See FIXES.md
+        return np.empty((0, 2), dtype=object)
     s = time.time()
     if norm_func == 'softmax':
         docking_scaled = softmax(scores=docking_scores, scoring=scoring)
@@ -223,7 +225,7 @@ def get_plif_map(plif_contact_map_values, plif_list):
             decimal.Decimal(i / max_plif).quantize(decimal.Decimal('0.0'), rounding=decimal.ROUND_FLOOR)): scaled_value
                     for i, scaled_value in enumerate(plif_contact_map_values, 0)}
         # plif_map = {float(decimal.Decimal(i/max_plif).quantize(decimal.Decimal('0.0'), rounding=decimal.ROUND_FLOOR)): scaled_value for (i, scaled_value) in plif_contact_map_values.items()}
-        logging.warning(f'plif map: {plif_map}')
+        logging.debug(f'plif map: {plif_map}')  # FIX M6: setup detail, not a warning
         return plif_map
 
 

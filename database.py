@@ -1,5 +1,9 @@
+import atexit
+import inspect
 import logging
+import os
 import sqlite3
+import tempfile
 import time
 from functools import partial
 from multiprocessing import Pool
@@ -35,8 +39,13 @@ def create_db(fname, args, args_to_save):
                          fields in setup table
     :return:
     """
-    eadb.create_db(fname, args, args_to_save, ('protein', 'protein_setup'), unique_smi=True)
-    eadb.populate_setup_db(fname, args, args_to_save, ('protein', 'protein_setup'))
+    # FIX C2: easydock changed the create_db/populate_setup_db signatures. See FIXES.md
+    if 'args_to_save' in inspect.signature(eadb.create_db).parameters:
+        eadb.create_db(fname, args, args_to_save, ('protein', 'protein_setup'), unique_smi=True)
+        eadb.populate_setup_db(fname, args, args_to_save, ('protein', 'protein_setup'))
+    else:
+        eadb.create_db(fname, args, unique_smi=True)
+        eadb.populate_setup_db(fname, args)
     conn = sqlite3.connect(fname)
     cur = conn.cursor()
     # cur.execute("PRAGMA journal_mode=WAL")
@@ -395,8 +404,18 @@ def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_log
             child_protected_canon_user_id, protected_fragment_smiles = None, None
             if parent_mol.HasProp('protected_user_canon_ids'):
                 child_protected_canon_user_id, child_protected_user_id = get_protected_canon_ids(m)
-                child_protected_canon_user_id = ','.join(map(str, child_protected_canon_user_id))
-                protected_fragment_smiles = Chem.MolFragmentToSmiles(m, child_protected_user_id)
+                # FIX C6: a child without protected atoms is kept instead of being dropped (see also D1). See FIXES.md
+                if child_protected_user_id:
+                    child_protected_canon_user_id = ','.join(map(str, child_protected_canon_user_id))
+                    protected_fragment_smiles = Chem.MolFragmentToSmiles(m, child_protected_user_id)
+                else:
+                    child_protected_canon_user_id = None
+                    # FIX D1: DEBUG on purpose, it would be written for every generated molecule. See FIXES.md
+                    logging.debug(
+                        f'No protected atom could be transferred from the parent '
+                        f'{parent_mol.GetProp("_Name")} to its child {Chem.MolToSmiles(Chem.RemoveHs(m))}. '
+                        f'The child is stored WITHOUT protected atoms, so the protected '
+                        f'substructure is not preserved for its further mutations.')
             tanimoto_sim = None
             if parent_original_mol is not None:
                 tanimoto_sim = calc_tanimoto_similarity(m, parent_original_mol)
@@ -482,9 +501,11 @@ def get_mols(conn, mol_ids):
     mols = []
     for items in eadb.select_from_db(cur, sql, mol_ids):
         m = Chem.MolFromMolBlock(items[0], removeHs=False)
-        Chem.AssignStereochemistryFrom3D(m)
+        # FIX F7: check the molecule before using it. See FIXES.md
         if not m:
+            logging.warning(f'Molecule cannot be built from mol_block and will be skipped.')
             continue
+        Chem.AssignStereochemistryFrom3D(m)
         if len(items) > 1 and items[1] is not None:
             m.SetProp('protected_user_canon_ids', items[1])
         mol_id, stereo_id = mol_name_split(m.GetProp('_Name'))
@@ -492,6 +513,96 @@ def get_mols(conn, mol_ids):
         mols.append(m)
     cur.close()
     return mols
+
+
+# ----------------------------------------------------------------------------------------------
+# Kept for the CReM >= 0.3 migration (D1 in FIXES.md): with a CReM which does not set
+# 'react_atom_idx' the user-protected atoms cannot be transferred, and this reports it ONCE per run
+# instead of once per generated molecule (prep_data_for_insert logs the per-molecule detail at
+# DEBUG level). Enable both functions and the call site below while migrating, and delete all of it
+# once the transfer is implemented for CReM >= 0.3 and checked.
+# Needs `import importlib.metadata` and `import re` at the top of this module.
+#
+# def crem_transfers_protected_atoms():
+#     """
+#     Can the installed CReM version transfer user-protected atoms to the generated molecules?
+#
+#     :return: True / False, or None if the installed version cannot be determined
+#     """
+#     try:
+#         version = importlib.metadata.version('crem')
+#     except Exception as e:
+#         logging.debug(f'CReM version could not be determined: {e}')
+#         return None
+#     numbers = []
+#     for part in version.split('.')[:2]:
+#         digits = re.match(r'\d+', part)
+#         if digits is None:
+#             logging.debug(f'CReM version {version} could not be parsed')
+#             return None
+#         numbers.append(int(digits.group()))
+#     return tuple(numbers) < (0, 3)
+#
+#
+# def uses_protected_atoms(input_fname=None, db_fname=None):
+#     """
+#     Does this run work with user-protected atoms - in the input SDF or already in the DB?
+#
+#     :param input_fname: input SMILES/SDF file, may be None
+#     :param db_fname: output DB, may be None or not exist yet
+#     :return: bool
+#     """
+#     if input_fname and os.path.isfile(input_fname):
+#         with open(input_fname, errors='ignore') as f:
+#             for line in f:
+#                 if 'protected_user_ids' in line:
+#                     return True
+#     if db_fname and os.path.isfile(db_fname):
+#         with sqlite3.connect(db_fname) as conn:
+#             cur = conn.cursor()
+#             try:
+#                 res = list(cur.execute('SELECT 1 FROM mols WHERE protected_user_canon_ids '
+#                                        'IS NOT NULL LIMIT 1'))
+#             except sqlite3.OperationalError:
+#                 res = []
+#             cur.close()
+#             if res:
+#                 return True
+#     return False
+#
+#
+# call site, in gencrem.main() before the docking program is imported:
+#
+# if database.uses_protected_atoms(input_fname=args.input_frags, db_fname=args.output) \
+#         and database.crem_transfers_protected_atoms() is False:
+#     logging.warning(
+#         f'The installed CReM {importlib.metadata.version("crem")} does not label the generated '
+#         f'molecules with the parent atom ids (react_atom_idx), so the user-protected atoms '
+#         f'cannot be transferred to them: the generated molecules will be stored WITHOUT '
+#         f'protected atoms and the protected substructure will NOT be preserved in the next '
+#         f'generations. Install crem==0.2.17 to keep the protected atoms, or use an input '
+#         f'without <protected_user_ids> if the substructure does not have to be preserved. '
+#         f'The affected molecules are listed in the log at the DEBUG level.')
+# ----------------------------------------------------------------------------------------------
+
+
+def get_raw_block_column(conn):
+    """
+    Return the name of the column of the mols table which stores the raw docking output
+    (the PDBQT text of the docked pose), or None if the DB has neither of them.
+
+    FIX C3: easydock renamed this column from 'pdb_block' to 'raw_block'. See FIXES.md
+
+    :param conn: connection to the output DB
+    :return: 'raw_block', 'pdb_block' or None
+    """
+    cur = conn.cursor()
+    columns = [row[1] for row in cur.execute("PRAGMA table_info(mols)")]
+    cur.close()
+    for column in ('raw_block', 'pdb_block'):
+        if column in columns:
+            return column
+    return None
 
 
 def get_n_saved_mols(conn):
@@ -511,11 +622,14 @@ def get_last_iter_from_db(db_fname):
     """
     Returns last iteration number
     :param db_fname:
-    :return: iteration number
+    :return: iteration number or None if there is no molecule in DB
     """
     with sqlite3.connect(db_fname) as conn:
         cur = conn.cursor()
         res = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
+        # FIX F3: None for an empty mols table instead of a TypeError. See FIXES.md
+        if res is None:
+            return None
         return res + 1
 
 
@@ -758,3 +872,66 @@ def parse_config(config_fname):
         config = yaml.safe_load(f)
 
     return config
+
+
+# keys of a docking config whose values are file names
+CONFIG_PATH_KEYS = ('protein', 'protein_setup', 'script_file')
+
+
+def resolve_config_paths(config, config_fname):
+    """
+    Return a copy of a parsed docking config with all file names made absolute.
+
+    FIX C5: relative file names used to be resolved against the wrong directory. See FIXES.md
+
+    :param config: dict, parsed docking config
+    :param config_fname: path to the config file the dict was read from
+    :return: dict with resolved file names
+    """
+    config_dir = os.path.dirname(os.path.abspath(config_fname))
+    resolved_config = dict(config)
+    for key in CONFIG_PATH_KEYS:
+        value = resolved_config.get(key)
+        if isinstance(value, str) and not os.path.isabs(value):
+            abs_value = os.path.join(config_dir, value)
+            if os.path.exists(abs_value):
+                resolved_config[key] = abs_value
+            else:
+                logging.warning(f'{key} = {value} of the config {config_fname} could not be '
+                                f'resolved to an existing file ({abs_value}). It is passed to the '
+                                f'docking program unchanged.')
+    return resolved_config
+
+
+def write_resolved_config(config_fname):
+    """
+    Write a copy of the docking config in which all file names are absolute and return its path.
+
+    FIX C5: with relative file names easydock does not archive the protein files, so the run
+    could not be restarted. See FIXES.md
+
+    :param config_fname: path to the docking config supplied by the user
+    :return: path to the temporary config with absolute file names (removed at exit)
+    """
+    config = resolve_config_paths(parse_config(config_fname), config_fname)
+    fd, resolved_fname = tempfile.mkstemp(suffix='_resolved_config.yml', text=True)
+    with os.fdopen(fd, 'w') as f:
+        yaml.dump(config, f)
+    atexit.register(lambda: os.path.isfile(resolved_fname) and os.remove(resolved_fname))
+    logging.debug(f'Config {config_fname} with resolved file names: {resolved_fname} {config}')
+    return resolved_fname
+
+
+def get_missing_config_files(config_fname):
+    """
+    Return [(key, file name), ...] of the docking config entries which do not point to a file.
+
+    FIX C5: used to fail fast, a broken config used to surface inside a docking worker.
+    See FIXES.md
+
+    :param config_fname: path to a docking config
+    :return: list of (key, value) tuples, empty if all referenced files exist
+    """
+    config = resolve_config_paths(parse_config(config_fname), config_fname)
+    return [(key, config[key]) for key in CONFIG_PATH_KEYS
+            if isinstance(config.get(key), str) and not os.path.isfile(config[key])]

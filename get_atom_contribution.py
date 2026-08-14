@@ -11,8 +11,13 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 
 from vina import Vina
-from easydock import preparation_for_docking
-from easydock import gnina_dock, vina_dock, qvina_dock, vinagpu_dock
+# FIX C1: easydock moved these modules into easydock.dock. See FIXES.md
+try:
+    from easydock.dock import preparation_for_docking
+    from easydock.dock import gnina_dock, vina_dock, qvina_dock, vinagpu_dock
+except ImportError:
+    from easydock import preparation_for_docking
+    from easydock import gnina_dock, vina_dock, qvina_dock, vinagpu_dock
 
 import user_protected_atoms
 from scripts.plif import get_hbdonor_ligand_atom_idx
@@ -275,8 +280,15 @@ def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncp
     try:
         cur = conn.cursor()
 
+        # FIX C3: the pose column is pdb_block or raw_block depending on easydock. See FIXES.md
+        raw_block_column = database.get_raw_block_column(conn)
+        if raw_block_column is None:
+            logging.warning('The output DB has neither a raw_block nor a pdb_block column, so the '
+                            'docked poses cannot be read. Atom contribution is skipped.')
+            return
+
         smiles = list(chain.from_iterable(cur.execute(
-            f"SELECT smi FROM mols WHERE pdb_block IS NOT NULL AND pdbqt_contribution IS NULL AND smi IN ({','.join('?' * len(population_replicas_smiles))})",
+            f"SELECT smi FROM mols WHERE {raw_block_column} IS NOT NULL AND pdbqt_contribution IS NULL AND smi IN ({','.join('?' * len(population_replicas_smiles))})",
             population_replicas_smiles)))
         logging.debug(f'Length of smiles to calculate contributions: {len(smiles)}')
 
@@ -285,7 +297,7 @@ def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncp
 
         pdbqt_terms_mols_list = database.get_terms(conn=conn,
                                                    smi_list=smiles,
-                                                   terms=['id', 'pdb_block', 'mol_block', 'docking_score', 'smi'])
+                                                   terms=['id', raw_block_column, 'mol_block', 'docking_score', 'smi'])
         cur.close()
     finally:
         conn.close()
@@ -306,6 +318,12 @@ def calculate_and_add_to_db_atom_contribution(db_fname, population_replicas, ncp
     masked_pdbqt_with_molid_list = []  # (mol_id, atom_id, pdbqt_with_masked_atom, docking_score_initial)
 
     # with Pool(min(len(pdbqt_terms_mols_list), ncpu * 3)) as p:
+    # FIX F9: skip molecules without a docking score. See FIXES.md
+    pdbqt_terms_mols_list = [i for i in pdbqt_terms_mols_list if i[3] is not None]
+    if not pdbqt_terms_mols_list:
+        logging.warning('No molecule with both a pdb_block and a docking score. '
+                        'Atom contribution calculation is skipped.')
+        return
     for res in pool.starmap(masking,
                          [(i[0], i[1], float(i[3])) for i in pdbqt_terms_mols_list]):
         if res:
@@ -439,12 +457,15 @@ def masking_docking(masked_pdbqt_with_molid_tuple,
         return None
 
     # output = _rescore()
-    if output:
+    # FIX F9: a missing score is a failed rescoring, not an error. See FIXES.md
+    if output and output.get('docking_score') is not None:
         score = output['docking_score']
         if scoring == 'gnina':
             score_diff = round(docking_score_initial - score, 2)
         else:
             score_diff = round(score - docking_score_initial, 2)
+    else:
+        logging.warning(f'No docking score returned when masking atom {atom_id} of mol {mol_id}')
 
     # logging.debug(f"finish masked pdbqt for {mol_id} {len(tmp_pdbqt_with_masked_atom)} {len(tmp_pdbqt_with_masked_atom.splitlines())} in {round(time.time()-s, 3)}s")
     return mol_id, atom_id, score_diff

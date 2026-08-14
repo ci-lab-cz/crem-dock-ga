@@ -90,6 +90,11 @@ def main():
             res = cur.fetchall()
 
             for i, (rowid, upd_str) in enumerate(pool.imap_unordered(partial(calc, mw=mw, logp=logp, rtb=rtb, tpsa=tpsa, fcsp3=fcsp3), res), 1):
+                # FIX M2: skip rows whose properties could not be calculated. See FIXES.md
+                if not upd_str:
+                    sys.stderr.write(f'\rrow {rowid} of {table} was skipped: '
+                                     f'no properties could be calculated\n')
+                    continue
                 cur.execute(f"UPDATE {table} SET {upd_str} WHERE rowid = '{rowid}'")
                 if i % 10000 == 0:
                     conn.commit()

@@ -25,6 +25,21 @@ import signal
 import collections
 from prolif_guided_replacement import run_prolif_guided_mutation
 
+def calc_duplicated_mol_rate(population_size, n_new_mols):
+    """
+    Rate of duplicated molecules in the new generation, used by the convergence stop criterion.
+
+    FIX F11: rounding to 1 decimal made --convergence_rate unreachable, and the rate could
+    become negative. See FIXES.md
+
+    :param population_size: int size of one population
+    :param n_new_mols: int number of new (non-duplicated) molecules inserted in DB
+    :return: float rate of duplicated molecules between 0 and 1
+    """
+    n_duplicated_mol = min(max(0, population_size - n_new_mols), population_size)
+    return round(n_duplicated_mol / population_size, 3)
+
+
 def mutate_replicas_populations(db_fname,
                                 replicas_populations,
                                 smi_uniq_pool,
@@ -66,7 +81,8 @@ def mutate_replicas_populations(db_fname,
     """
 
     s = time.time()
-    logging.warning(f'Scoring: {scoring}')
+    # FIX M6: WARNING -> DEBUG, written on every iteration. See FIXES.md
+    logging.debug(f'Scoring: {scoring}')
     new_replicas_populations = []
     for n, population in enumerate(replicas_populations):
         population.mutation = []
@@ -97,7 +113,8 @@ def mutate_replicas_populations(db_fname,
         #         population.best_mol_idx = None
 
         new_replicas_populations.append(population)
-        logging.warning(f'Iteration {n_iteration} '
+        # FIX M6: WARNING -> DEBUG, written on every iteration. See FIXES.md
+        logging.debug(f'Iteration {n_iteration} '
                         f'Mutate idxs {population.n}: {population.idx_to_mutate} '
                         # f'Prolif guided mutations: {best_mol_idx} '
                         # f'{mols_with_fitness[best_mol_idx][0].GetProp("__smi")} '
@@ -220,8 +237,8 @@ def mutate_replicas_populations(db_fname,
     prepared_data_to_db_list_new = prepared_data_to_db_list_mutation_new#+prepared_data_to_db_list_prolif_mutation_new
     logging.debug(f'insert new data to db: {len(prepared_data_to_db_list_new)}')
 
-    n_duplicated_mol = population_size - len(prepared_data_to_db_list_new)
-    duplicated_mol_rate = round(n_duplicated_mol/population_size, 1)
+    duplicated_mol_rate = calc_duplicated_mol_rate(population_size=population_size,
+                                                   n_new_mols=len(prepared_data_to_db_list_new))
     logging.info(f'Iteration {n_iteration} '
                  f'duplicated_mol_rate: {duplicated_mol_rate} ')
 
@@ -251,9 +268,7 @@ def mp_mutate_mol_with_smi_uniq_per_population(mol_to_mutate_withHs, n_populatio
     :param kwargs:
     :return:
     """
-    # logging.debug(smi_uniq_pool)
-    if not smi_uniq_pool:
-        smi_uniq_pool = None
+    # FIX F2: an empty unique pool stays a set, None broke the membership tests. See FIXES.md
 
 
     kwargs.update(dict(mol_to_mutate_withHs=mol_to_mutate_withHs,
@@ -429,14 +444,7 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
     #     # if max_size_by_user and kwargs['max_size'] < max_size_by_user:
     #     #     kwargs['max_size'] = min(kwargs['max_size'] + 2, max_size_by_user)
 
-    logging.debug(
-        f'mutate mol: return mol for {mol_to_mutate_withHs.GetProp("__smi")}'
-        f'and all returned mols: {n_mutation_returned} '
-        f"in {round(time.time() - start_time, 3)} s "
-        f"ETA: {mol_to_mutate_withHs.GetProp('__ETA_mut')} "
-        f"timeout_flag: {timeout_flag} "
-        )
-    return return_res_list
+    # FIX M4: unreachable block with undefined names removed. See FIXES.md
 
 
 def check_if_mol_is_dupl(smi, smi_uniq_set, return_dupl):
@@ -575,18 +583,24 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
                 data_to_insert_mol = data_to_insert_mol[0]
 
             tanimoto_sim = data_to_insert_mol[12]
-            if original_parent_mol is not None:
-                if min_tanimoto is not None:
-                    if tanimoto_sim < min_tanimoto:
-                        continue
-                if max_tanimoto is not None:
-                    if tanimoto_sim > max_tanimoto:
-                        continue
+            # FIX F12: an unknown similarity does not pass an active filter. See FIXES.md
+            if min_tanimoto is not None or max_tanimoto is not None:
+                if tanimoto_sim is None:
+                    logging.warning(f'Tanimoto similarity to the original parent '
+                                    f'{original_parent_id} could not be computed, so the '
+                                    f'min_tanimoto/max_tanimoto filter cannot be applied. '
+                                    f'Molecule generated from {parent_smi} is skipped.')
+                    continue
+                if min_tanimoto is not None and tanimoto_sim < min_tanimoto:
+                    continue
+                if max_tanimoto is not None and tanimoto_sim > max_tanimoto:
+                    continue
 
             prepared_smi = data_to_insert_mol[2]
 
             if prepared_smi == mol_to_mutate_withHs.GetProp('__smi'):
-                logging.warning(f"Duplicated mutation: {prepared_smi} {parent_smi} ")
+                # FIX M6: WARNING -> DEBUG, written per molecule. See FIXES.md
+                logging.debug(f"Duplicated mutation: {prepared_smi} {parent_smi} ")
                 continue
 
             if check_if_mol_is_dupl(smi=prepared_smi, smi_uniq_set=smi_uniq_set, return_dupl=return_duplicates):
@@ -644,7 +658,8 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
     :return:
     """
 
-    logging.warning(f'Scoring: {scoring}')
+    # FIX M6: WARNING -> DEBUG, written on every iteration. See FIXES.md
+    logging.debug(f'Scoring: {scoring}')
 
     if mode == 'survival':
         # T_pi = 0.97
@@ -682,6 +697,9 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                 n_mol_fitness_terms=n_mol_fitness_terms,
                 scoring=scoring, pool=pool, norm_func=norm_func)
 
+            # FIX F15: local counter, the parameter must stay unchanged. See FIXES.md
+            n_mols_to_select = population_size
+
             if len(mols_with_fitness) < population_size:
                 diff = population_size - len(mols_with_fitness)
                 logging.debug(f'Not enough unique candidates. Add random duplicate mols: {diff} to population')
@@ -696,6 +714,12 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                         parents_and_children_list=initial_mols,
                         n_mol_fitness_terms=n_mol_fitness_terms,
                         scoring=scoring, pool=pool, norm_func=norm_func)
+                    # FIX F8: keep the population if nothing has a docking score. See FIXES.md
+                    if len(mols_with_fitness) == 0:
+                        logging.warning(f'No molecule with a docking score is available for '
+                                        f'population {population.n}. The population is kept as is.')
+                        continue
+                    diff = max(0, population_size - len(mols_with_fitness))
 
                 dupl_rand_mols_with_fitness = list(random_object.choice(mols_with_fitness, size=diff, replace=True))
 
@@ -741,24 +765,30 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                 new_chromosomes_mols.append(best_mol_candidate)
 
                 mols_with_fitness = mols_with_fitness[1:]
-                population_size -= 1
+                # FIX F15: local counter instead of the parameter. See FIXES.md
+                n_mols_to_select -= 1
                 best_score = best_mol_score
 
                 if n_mol_fitness_terms > 0 :
                     logging.debug(f'Compare mol fitness: {[(i[1], i[0].GetDoubleProp("_mol_fitness")) for i in mols_with_fitness if i[0].HasProp("_mol_fitness") and i[0].GetDoubleProp("_mol_fitness") > 1e-08]} '
                               f'VS\n {[(i[1],i[0].GetDoubleProp("_mol_fitness"))  for i in mols_with_fitness if  i[0].HasProp("_mol_fitness") and i[0].GetDoubleProp("_mol_fitness") == 1e-08][:3]}')
 
-            # TODO always applies since we remove the first mol
-            if round(sum(mols_with_fitness[:, 1]), 3) != 1:
-                probs = np.array(mols_with_fitness[:, 1] / sum(mols_with_fitness[:, 1])).astype(float)
+            # FIX F5: probabilities must be cast to float and normalized. See FIXES.md
+            probs = np.asarray(mols_with_fitness[:, 1], dtype=float)
+            probs_sum = probs.sum()
+            if probs_sum > 0:
+                probs = probs / probs_sum
             else:
-                probs = mols_with_fitness[:, 1]
+                logging.warning('All fitness values are 0. Molecules are selected uniformly.')
+                probs = np.full(len(probs), 1 / len(probs))
 
             logging.debug(f'survival dock_scores:{[round(m.GetDoubleProp("_docking_score"), 3) for m in mols_with_fitness[:, 0]]} '
                           f'scores:{mols_with_fitness[:, 1]} '
                           f'probs: {probs} '
                           f'best_mol_score: {best_score} ')
-            selected_idxs = random_object.choice(range(len(mols_with_fitness)), size=population_size,
+            # FIX F15: local counter, capped at the number of available molecules. See FIXES.md
+            n_mols_to_select = min(n_mols_to_select, len(mols_with_fitness))
+            selected_idxs = random_object.choice(range(len(mols_with_fitness)), size=n_mols_to_select,
                                              replace=False, p=probs)
             for m in mols_with_fitness[selected_idxs, 0]:
                 mol = check_and_reset_mol_if_lifetime(mol=m, initial_mols_list=initial_mols_list,
@@ -796,6 +826,11 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                 parents_and_children_list=parents_and_children_list,
                 n_mol_fitness_terms=n_mol_fitness_terms,
                 scoring=scoring, pool=pool, norm_func=norm_func)
+            # FIX F8: keep the population if nothing has a docking score. See FIXES.md
+            if len(mols_with_fitness) == 0:
+                logging.warning(f'No molecule with a docking score in population {population.n}. '
+                                f'No mutation can be accepted in this iteration.')
+                continue
             if  round(sum(mols_with_fitness[:,1]), 3) == 1:
                 activation_scale_value = 100
             else:
@@ -834,6 +869,11 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                     continue
                 if mutation_smi not in smi_dict_with_fitness:
                     logging.debug(f'Cannot read new mutation from db: {mutation_smi}')
+                    continue
+                # FIX F8: the parent can be missing from the fitness dict as well. See FIXES.md
+                if parent_smi not in smi_dict_with_fitness:
+                    logging.debug(f'Cannot read the parent mol from db: {parent_smi}. '
+                                  f'Mutation to {mutation_smi} is not accepted.')
                     continue
                 if smi_dict_with_fitness[mutation_smi] < 0:
                     continue
@@ -1246,6 +1286,9 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
         min_inc = __get_optim_min_inc(mol_to_mutate_withHs)
         kwargs['min_inc'] = min_inc
 
+    # FIX C4: CReM does not accept max_size=None. See FIXES.md
+    kwargs = {key: value for key, value in kwargs.items() if value is not None}
+
     protected_ids = set()
     # mol_to_mutate_withHs = Chem.AddHs(mol_to_mutate_withHs)
     if not protected_user_ids and mol_to_mutate_withHs.HasProp('protected_user_canon_ids'):
@@ -1335,13 +1378,24 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                              **kwargs)
     # items = timed(list, 'transform items to list')(items)
     # timed(rng.shuffle(items), 'shuffle items')
+
+    # FIX M3: record the consumed replacements instead of querying CReM twice. See FIXES.md
+    replacements_seen = []
+
+    def _record_consumed(replacements, sink):
+        for replacement in replacements:
+            sink.append(replacement)
+            yield replacement
+
     mol_gen = get_mols_from_replacements(mol_to_mutate_withHs_neutralized,
-                                          radius=kwargs['radius'], replacements=items,
+                                          radius=kwargs['radius'],
+                                          replacements=_record_consumed(items, replacements_seen),
                                           return_mol=True)
     s = time.time()
     for mutated_res in mol_gen:
         if mutated_res:
-            if mutated_res[0] in smi_uniq_set:
+            # FIX F2: None-safe membership test. See FIXES.md
+            if smi_uniq_set and mutated_res[0] in smi_uniq_set:
                 duplicate_smi_list.append((mutated_res[0], mutated_res[1]))
                 continue
 
@@ -1355,18 +1409,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
             logging.debug(f'yield first mutated candidate for {parent_smi} in {round(time.time()-s,3)} s')
             yield mutated_res[0], mutated_mol
 
-    items = get_replacements(mol1=mol_to_mutate_withHs_neutralized,
-                             protected_ids_1=protected_ids_after_neutralization,
-                             # max_size=max_size,
-                             db_name=fragment_db,
-                             symmetry_fixes=False,
-                             sample_func=sample_func,
-                             # TODO check if mutation need limitation
-                             # mw=(1, mw), rtb=(0, rtb), logp=(-100, logp), tpsa=(0, tpsa),
-                             return_frag_smi_only=False,
-                             **kwargs)
-    items = timed(list, 'transform items to list')(items)
-
+    # FIX M3: the second identical CReM query was removed. See FIXES.md
     kwargs['replace_cycles'] = True
     items_cycle_true = get_replacements(mol_to_mutate_withHs_neutralized,
                              protected_ids_1=protected_ids_after_neutralization,
@@ -1380,7 +1423,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                              **kwargs)
     s = time.time()
     items_cycle_true = timed(list, 'transform cycles items to list')(items_cycle_true)
-    seen = set(items)
+    seen = set(replacements_seen)  # FIX M3: reuse the recorded items. See FIXES.md
     items_cycle_true_unique = []
     for replacement in items_cycle_true:
         if replacement not in seen:
@@ -1396,7 +1439,8 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
     s1 = time.time()
     for mutated_res in mol_gen1:
         if mutated_res:
-            if mutated_res[0] in smi_uniq_set:
+            # FIX F2: None-safe membership test. See FIXES.md
+            if smi_uniq_set and mutated_res[0] in smi_uniq_set:
                 duplicate_smi_list.append((mutated_res[0], mutated_res[1]))
                 continue
 
