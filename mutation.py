@@ -40,26 +40,145 @@ def calc_duplicated_mol_rate(population_size, n_new_mols):
     return round(n_duplicated_mol / population_size, 3)
 
 
-def get_idxs_without_new_mol(population, new_smis):
+def _fitness_weights(rows, scoring, n_mol_fitness_terms):
     """
-    Chromosome indexes of a population which did not generate a new molecule in this iteration -
-    no candidate from CReM, everything rejected by the filters, only molecules which are already in
-    DB, or a timeout. The cause is not distinguished, in all these cases the molecule did not extend
-    the search. "Only molecules which are already in DB" cannot be seen in the mutation result
-    itself: with duplicates allowed such a molecule is returned like a new one and is dropped only
-    when it is inserted, therefore the really inserted SMILES are compared here.
+    Selection probability of the replacement candidates: the docking scores are turned into weights
+    with the same softmax the GA itself uses and combined with mol_fitness when fitness terms are
+    used (--plif, --rmsd). mol_fitness alone cannot be used, it is NULL without those options.
 
-    :param population: Population whose mutation attribute holds (chromosome index, generated
-                       SMILES) and whose idx_to_mutate/idx_to_crossover hold what was attempted
-    :param new_smis: SMILES which were inserted into DB in this iteration
-    :return: sorted list of chromosome indexes
+    :param rows: [(smi, docking_score, mol_fitness), ...]
+    :param scoring: docking program, only gnina maximizes its score
+    :param n_mol_fitness_terms: number of fitness terms of the run
+    :return: numpy array of probabilities which sum to 1
     """
-    new_smis = set(new_smis)
-    generated = collections.defaultdict(set)
-    for n_chromosome, mutation_smi in population.mutation:
-        generated[n_chromosome].add(mutation_smi)
-    attempted = {idx for _, idx in population.idx_to_mutate + population.idx_to_crossover}
-    return sorted(idx for idx in attempted if not generated[idx] & new_smis)
+    weights = np.asarray(dynamic_fitness.softmax([row[1] for row in rows], scoring), dtype=float)
+    fitnesses = [row[2] for row in rows]
+    if n_mol_fitness_terms > 0 and all(fitness is not None for fitness in fitnesses):
+        weights = np.asarray([dynamic_fitness.update_fitness_with_docking(
+            docking_value_scaled=weight, mol_fitness=fitness, n=n_mol_fitness_terms)
+            for weight, fitness in zip(weights, fitnesses)], dtype=float)
+    total = weights.sum()
+    if total <= 0:
+        return np.full(len(rows), 1 / len(rows))
+    return weights / total
+
+
+def mark_and_replace_dead_ends(conn, populations, failed_mutations, timeout_mutations, n_iteration,
+                               db_fname, random_object, scoring, n_mol_fitness_terms):
+    """
+    Mark the molecules whose mutation produced nothing as dead ends and replace them in the
+    populations. A dead end has no unknown replacement left, so it would waste its slot of the
+    population in every following iteration.
+
+    A molecule is marked, not a position: the same molecule can sit at several positions, they are
+    mutated independently, and it is only dead when *none* of its positions produced anything. When
+    it is marked, every position holding it is replaced, each with its own draw.
+
+    Nothing is deleted from DB - a dead end keeps its docking score and its pose and is still a
+    result of the run, it is only not mutated and not drawn into a population again.
+
+    :param conn: connection to the output DB
+    :param populations: the populations after the mutation
+    :param failed_mutations: [(population index, chromosome index), ...] whose mutation produced
+                             nothing (no candidate, everything filtered out, only known molecules or
+                             a timeout - the cause is not distinguished)
+    :param timeout_mutations: {(population index, chromosome index): (elapsed s, timeout s)} of the
+                              failures which were caused by the timeout, for the report file
+    :param n_iteration:
+    :param db_fname: output DB, used to name the timeout report file
+    :param random_object: numpy Generator
+    :param scoring: docking program
+    :param n_mol_fitness_terms: number of fitness terms of the run
+    :return: number of molecules which were marked in this iteration
+    """
+    # a molecule is dead only if none of its positions produced something
+    productive_smis, failed_positions = set(), collections.defaultdict(list)
+    for n_population, population in enumerate(populations):
+        for n_chromosome, mutation_smi in population.mutation:
+            if mutation_smi:
+                productive_smis.add(population.chromosomes[n_chromosome].GetProp('__smi'))
+    for n_population, n_chromosome in failed_mutations:
+        smi = populations[n_population].chromosomes[n_chromosome].GetProp('__smi')
+        failed_positions[smi].append((n_population, n_chromosome))
+
+    dead_smis = sorted(smi for smi in failed_positions if smi not in productive_smis)
+    if not dead_smis:
+        return 0
+
+    database.mark_dead_ends(conn, dead_smis)
+    logging.warning(f'Iteration {n_iteration}: {len(dead_smis)} molecules generated nothing new and '
+                    f'are marked as dead ends, they are not mutated any more: {dead_smis}')
+    _report_timeout_dead_ends(db_fname=db_fname, n_iteration=n_iteration, populations=populations,
+                              dead_smis=set(dead_smis), timeout_mutations=timeout_mutations,
+                              failed_positions=failed_positions)
+
+    positions = [position for smi in dead_smis for position in failed_positions[smi]]
+    _replace_positions(conn=conn, populations=populations, positions=positions,
+                       random_object=random_object, scoring=scoring,
+                       n_mol_fitness_terms=n_mol_fitness_terms, n_iteration=n_iteration)
+    return len(dead_smis)
+
+
+def _replace_positions(conn, populations, positions, random_object, scoring, n_mol_fitness_terms,
+                       n_iteration):
+    """Replace the given positions by molecules of the DB, drawn with a probability proportional to
+    their fitness among the docked molecules which are not dead ends."""
+    dead_smis = database.get_dead_end_smis(conn)
+    rows = [row for row in database.get_alive_docked_mol_terms(conn) if row[0] not in dead_smis]
+    in_population = {mol.GetProp('__smi') for population in populations
+                     for mol in population.chromosomes}
+
+    for n_population, n_chromosome in positions:
+        candidates = [row for row in rows if row[0] not in in_population]
+        if not candidates:
+            # everything which is alive is already in the population, so a copy is better than
+            # keeping a molecule which cannot generate anything
+            candidates = rows
+        if not candidates:
+            logging.warning(f'Iteration {n_iteration}: no molecule is left to replace the dead end '
+                            f'{populations[n_population].chromosomes[n_chromosome].GetProp("__smi")}'
+                            f'. It stays in the population.')
+            continue
+        weights = _fitness_weights(candidates, scoring, n_mol_fitness_terms)
+        smi = candidates[int(random_object.choice(len(candidates), p=weights))][0]
+        replacement = database.get_mols_from_db(conn=conn, id_list=[smi], id_term='smi')
+        if not replacement:
+            logging.warning(f'Iteration {n_iteration}: the replacement {smi} could not be read '
+                            f'from DB. The dead end stays in the population.')
+            continue
+        replacement = replacement[0]
+        replacement.SetIntProp('__lifetime', 0)
+        logging.info(f'Iteration {n_iteration}: dead end '
+                     f'{populations[n_population].chromosomes[n_chromosome].GetProp("__smi")} '
+                     f'is replaced by {smi}')
+        populations[n_population].chromosomes[n_chromosome] = replacement
+        in_population.add(smi)
+
+
+def _report_timeout_dead_ends(db_fname, n_iteration, populations, dead_smis, timeout_mutations,
+                              failed_positions):
+    """Write the dead ends which were caused by a timeout to <output DB>_timeout_mols.log.
+
+    A timeout depends on the machine, not on the molecule, so these marks can be undone later:
+    UPDATE mols SET dead_end = 0 WHERE id IN (...ids of the file...)
+    """
+    lines = []
+    for smi in sorted(dead_smis):
+        for position in failed_positions[smi]:
+            if position not in timeout_mutations:
+                continue
+            elapsed, timeout = timeout_mutations[position]
+            mol = populations[position[0]].chromosomes[position[1]]
+            lines.append(f'{n_iteration}\t{mol.GetProp("_Name")}\t{smi}\t{round(elapsed, 1)}\t'
+                         f'{timeout}\n')
+            break
+    if not lines:
+        return
+    fname = f'{os.path.splitext(db_fname)[0]}_timeout_mols.log'
+    with open(fname, 'a') as f:
+        f.writelines(lines)
+    logging.warning(f'Iteration {n_iteration}: {len(lines)} molecules are dead ends because their '
+                    f'mutation ran into the timeout, they are listed in {fname}')
 
 
 def mutate_replicas_populations(db_fname,
@@ -148,7 +267,7 @@ def mutate_replicas_populations(db_fname,
     crossover_failed_mutations = []
     if mutation_rate < 1:
         (new_replicas_population_crossover, prepared_data_to_db_list_crossover,
-         smi_uniq_pool_after_crossover, crossover_failed_mutations) = __mutate_replicas_population(
+         smi_uniq_pool_after_crossover, crossover_failed_mutations, _) = __mutate_replicas_population(
             replicas_populations=new_replicas_populations,
             smi_uniq_pool=smi_uniq_pool,
             n_iteration=n_iteration,
@@ -178,7 +297,7 @@ def mutate_replicas_populations(db_fname,
         prepared_data_to_db_list_crossover = []
 
     (new_replicas_population, prepared_data_to_db_list_mutation,
-     smi_uniq_pool, failed_mutations) = __mutate_replicas_population(
+     smi_uniq_pool, failed_mutations, timeout_mutations) = __mutate_replicas_population(
         replicas_populations=new_replicas_population_crossover,
         smi_uniq_pool=smi_uniq_pool_after_crossover,
         n_iteration=n_iteration,
@@ -257,26 +376,25 @@ def mutate_replicas_populations(db_fname,
     logging.info(f'Iteration {n_iteration} '
                  f'duplicated_mol_rate: {duplicated_mol_rate} ')
 
-    # which molecules did not extend the search in this iteration (see "Dead-end molecules" in
-    # TODO.md - they are candidates to be replaced and to be marked as dead ends)
-    for population in new_replicas_population:
-        idxs_without_new_mol = get_idxs_without_new_mol(population, new_smis)
-        if idxs_without_new_mol:
-            logging.info(f'Iteration {n_iteration} population {population.n}: '
-                         f'{len(idxs_without_new_mol)} of {len(population.chromosomes)} molecules '
-                         f'generated nothing new')
-            logging.debug(f'Iteration {n_iteration} population {population.n} molecules without a '
-                          f'new molecule: '
-                          f'{[population.chromosomes[idx].GetProp("__smi") for idx in idxs_without_new_mol]}')
-
-    # molecules for which the mutation returned nothing at all are replaced by an initial molecule
-    logging.debug(f'Failed mutations for {[new_replicas_population[n_population].chromosomes[n_chromosome].GetProp("_Name") for n_population, n_chromosome in failed_mutations]}')
-    for n_population, n_chromosome in failed_mutations:
-        initial_mol = Chem.Mol(random_object.choice(initial_mols_list, size=1, replace=False)[0])
-        mol = new_replicas_population[n_population].chromosomes[n_chromosome]
-        if mol.GetProp('__smi') != initial_mol.GetProp('__smi'):
-            initial_mol.SetIntProp('__lifetime', 0)
-            new_replicas_population[n_population].chromosomes[n_chromosome] = initial_mol
+    # FIX F22: a molecule whose mutation produced nothing has no unknown replacement left, so it
+    # is marked as a dead end and replaced. Before, it was replaced by a random seed molecule, which
+    # did nothing at all when the run has a single input ligand (the replacement was skipped when the
+    # drawn molecule had the same SMILES), and nothing was remembered, so the same molecule was
+    # mutated again in every following iteration. See FIXES.md
+    if failed_mutations:
+        conn = sqlite3.connect(db_fname)
+        try:
+            n_marked = mark_and_replace_dead_ends(
+                conn=conn, populations=new_replicas_population, failed_mutations=failed_mutations,
+                timeout_mutations=timeout_mutations, n_iteration=n_iteration, db_fname=db_fname,
+                random_object=random_object, scoring=scoring,
+                n_mol_fitness_terms=n_mol_fitness_terms)
+            logging.info(f'Iteration {n_iteration}: {len(failed_mutations)} of '
+                         f'{population_size} molecules generated nothing new, '
+                         f'{n_marked} of them are new dead ends, '
+                         f'{database.get_n_dead_ends(conn)} molecules are dead ends in total')
+        finally:
+            conn.close()
 
     cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'protected_user_canon_ids',
             'protected_fragment', 'parent_original_id', 'tanimoto']
@@ -646,9 +764,10 @@ def _mutate_molecule(mol_to_mutate_withHs, n_iteration,
             logging.debug(f"return mut res for {parent_smi} after {k} attempts in {round(time.time()-s, 3)}s")
             yield prepared_smi, list(data_to_insert_mol)
 
-    # return duplicates if not enough mols
-    for duplicated_smi in duplicate_smi_list:
-        yield duplicated_smi, []
+    # FIX F22: no fallback to molecules which are already in DB. Such a molecule was returned with
+    # an empty insert record, which is not a failed mutation, so a molecule without any unknown
+    # replacement looked productive and could even be put into the population again by
+    # accept_mutation(). Now it produces nothing, which is the dead end signal. See FIXES.md
 
 def reset_mol_by_lifetime(random_object, initial_mols_list):
     initial_mol = Chem.Mol(random_object.choice(initial_mols_list, size=1, replace=False)[0])
@@ -697,6 +816,19 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
     # FIX M6: WARNING -> DEBUG, written on every iteration. See FIXES.md
     logging.debug(f'Scoring: {scoring}')
 
+    # FIX F22: a dead end must not be put into a population again - neither as the restart of a
+    # molecule which exceeded its lifetime nor by the selection of the survival mode. If every seed
+    # molecule is a dead end the list is kept as it is: the run is stopped by the exhaustion check
+    # of run() anyway, and an empty list would break the restart. See FIXES.md
+    dead_smis = database.get_dead_end_smis(conn)
+    alive_initial_mols = [mol for mol in (initial_mols_list or [])
+                          if mol.GetProp('__smi') not in dead_smis]
+    if initial_mols_list and not alive_initial_mols:
+        logging.warning('Every seed molecule is a dead end, so a molecule which exceeds its '
+                        'lifetime cannot be restarted to a new one.')
+        alive_initial_mols = initial_mols_list
+    initial_mols_list = alive_initial_mols
+
     if mode == 'survival':
         # T_pi = 0.97
         # T = T_overall
@@ -725,7 +857,23 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
 
             # median_tanimoto = molecules.calc_median_diversity(parents_mols)
 
-            parents_and_children_list = parents_mols + children_mols
+            # FIX F22: the molecules which sit at a position without a mutation take part in the
+            # selection as well - these are the replacements of the dead ends of this iteration.
+            # The survival mode does not update positions, it rebuilds the whole population from
+            # this list, so without them the replacements would be dropped and the population would
+            # be padded with duplicates of the surviving molecules or reverted to the seeds.
+            # See FIXES.md
+            mutated_positions = {position for position, _ in population.mutation}
+            known_smis = {mol.GetProp('__smi') for mol in parents_mols + children_mols}
+            replacement_mols = []
+            for position, mol in enumerate(population.chromosomes):
+                if position in mutated_positions or mol.GetProp('__smi') in known_smis:
+                    continue
+                known_smis.add(mol.GetProp('__smi'))
+                replacement_mols.append(mol)
+
+            parents_and_children_list = [mol for mol in parents_mols + children_mols + replacement_mols
+                                         if mol.GetProp('__smi') not in dead_smis]
 
             # recalculate fitness by dynamic docking score scaling
             mols_with_fitness = dynamic_fitness.calculate_full_fitness(
@@ -972,6 +1120,10 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
     """
     s = time.time()
     failed_mutations, duplicated_mols = [], []
+    # (population index, chromosome index) -> (elapsed s, timeout s) of the mutations which produced
+    # nothing because their time ran out. The cause does not change the marking, but a timeout
+    # depends on the machine, so those molecules are reported separately (see FIXES.md, F22)
+    timeout_mutations = {}
     new_smi_pool = set()
     result = []
     data_to_insert_mol_list =[]
@@ -1006,6 +1158,8 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
         mols_to_mutate_with_population_idx[n_population_n_chromosome_ind_list.index((n_population, n_chromosome))][0].SetDoubleProp('__ETA_mut', eta_time)
         if not res:
             failed_mutations.append([n_population, n_chromosome])
+            if eta_time >= timeout:
+                timeout_mutations[(n_population, n_chromosome)] = (eta_time, timeout)
         else:
             mutation_smi, data_to_insert_mol = res[0]
             if not mutation_smi:
@@ -1034,7 +1188,8 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
 
     if not return_duplicates and duplicated_mols and n_attempt < 2:
         logging.debug(f'Iteration {n_iteration} co-occurred duplicates. Rerun procedure {n_attempt}')
-        new_res, data_to_insert_mol_new_list, failed_new_mutations =  __mp_mutate_population(mols_to_mutate_with_population_idx=duplicated_mols,
+        (new_res, data_to_insert_mol_new_list, failed_new_mutations,
+         new_timeout_mutations) = __mp_mutate_population(mols_to_mutate_with_population_idx=duplicated_mols,
                                           tautomerization=tautomerization, fragment_db=fragment_db,
                                           sample_func=sample_func, n_iteration=n_iteration,
                                           batch_size=batch_size, return_duplicates=return_duplicates,
@@ -1046,12 +1201,13 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                                           max_tanimoto=max_tanimoto,
                                           **kwargs)
         failed_mutations.extend(failed_new_mutations)
+        timeout_mutations.update(new_timeout_mutations)
         result.extend(new_res)
         data_to_insert_mol_list.extend(data_to_insert_mol_new_list)
             # yield res
 
     logging.debug(f'Iteration {n_iteration} finish mutation procedure in {round(time.time()-s, 3)} s')
-    return result, data_to_insert_mol_list, failed_mutations
+    return result, data_to_insert_mol_list, failed_mutations, timeout_mutations
 
 def supply_parent_child_mols(d):
     # d - {parent_mol: [child_mol1, child_mol2, ...], ...}
@@ -1195,7 +1351,8 @@ def __mutate_replicas_population(replicas_populations,
     # order_by_mw(mols_to_mutate_with_population_idx)
 
     result_list, new_smi_dict = [], collections.defaultdict(list)
-    mut_res, data_to_insert_mol_list, failed_mutations  = __mp_mutate_population(mols_to_mutate_with_population_idx=mols_to_mutate_with_population_idx,
+    (mut_res, data_to_insert_mol_list, failed_mutations,
+     timeout_mutations) = __mp_mutate_population(mols_to_mutate_with_population_idx=mols_to_mutate_with_population_idx,
                                       tautomerization=tautomerization, fragment_db=fragment_db,
                                       sample_func=sample_func, n_iteration=n_iteration,
                                       batch_size=batch_size, return_duplicates=return_duplicates,
@@ -1237,18 +1394,24 @@ def __mutate_replicas_population(replicas_populations,
         logging.debug(f'Iteration {n_iteration} '
                       f'uniq smi set update in {round(time.time()-s, 3)} s ')
 
-    return replicas_populations, prepared_data_to_db_list, smi_uniq_pool, failed_mutations
+    return replicas_populations, prepared_data_to_db_list, smi_uniq_pool, failed_mutations, timeout_mutations
 
 
-def __get_idxs_in_population_to_mutate_or_to_crossover_child(population, n, mutation_rate, random_object):
+def __get_idxs_in_population_to_mutate_or_to_crossover_child(population, n, mutation_rate,
+                                                             random_object, dead_smis=()):
     """
 
     :param population:
     :param n:
     :param random_object: Random class
+    :param dead_smis: SMILES of the dead ends, they are not mutated any more
     :return:
     """
-    idxs = list(range(len(population.chromosomes)))
+    idxs = [idx for idx, mol in enumerate(population.chromosomes)
+            if mol.GetProp('__smi') not in dead_smis]
+    if len(idxs) != len(population.chromosomes):
+        logging.debug(f'{len(population.chromosomes) - len(idxs)} molecules of population '
+                      f'{population.n} are dead ends and are not mutated')
     idxs_to_mutate = random_object.choice(idxs, size=int(mutation_rate * len(idxs)), replace=False)
     idxs_in_population_to_crossover = [(n, i) for i in idxs if i not in idxs_to_mutate]
     idxs_in_population_to_mutate = [(n, i) for i in idxs_to_mutate]

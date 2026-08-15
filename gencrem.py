@@ -192,6 +192,9 @@ class GeneticAlgorithm(object):
         self.dask_client = dask_client
 
         self.smi_uniq_pool = set()
+        # the seed molecules, filled by _create_init_mols() or restore_population_from_db().
+        # Initialised here so that every attribute exists after the construction.
+        self.initial_mols_list = []
 
         # self.terms = ['docking_score', 'mw', 'logp', 'rtb']
 
@@ -864,6 +867,9 @@ class GeneticAlgorithm(object):
             with sqlite3.connect(self.out_dbname) as conn:
                 smi_list = database.get_docked_mol_ids(conn=conn, iteration=0)
                 mols_from_db = database.get_mols_from_db(conn=conn, id_list=smi_list, id_term='id')
+                # FIX F22: a dead end must not be drawn into a population. See FIXES.md
+                dead_smis = database.get_dead_end_smis(conn)
+            mols_from_db = [mol for mol in mols_from_db if mol.GetProp('__smi') not in dead_smis]
 
             N = len(self.initial_data)
             k = max(0, n_required_mols - N)
@@ -1192,6 +1198,28 @@ class GeneticAlgorithm(object):
             #     self.pool.close()
             #     self.pool.join()
 
+    def get_dead_end_smis(self):
+        """SMILES of the molecules which cannot generate anything new any more."""
+        conn = self.get_conn()
+        try:
+            return database.get_dead_end_smis(conn)
+        finally:
+            conn.close()
+
+    def __everything_is_dead(self):
+        """
+        FIX F22: True when every molecule of the populations and every seed molecule is a dead end,
+        i.e. nothing can generate a new molecule any more and the run cannot make progress.
+        See FIXES.md
+        """
+        dead_smis = self.get_dead_end_smis()
+        if not dead_smis:
+            return False
+        population_smis = {mol.GetProp('__smi') for population in self.current_replicas_populations
+                           for mol in population.chromosomes}
+        seed_smis = {mol.GetProp('__smi') for mol in (self.initial_mols_list or [])}
+        return bool(population_smis) and population_smis <= dead_smis and seed_smis <= dead_smis
+
     def get_n_saved_mols(self):
         """Return the number of generated molecules stored in the output DB.
         Starting structures are not counted.
@@ -1334,6 +1362,16 @@ class GeneticAlgorithm(object):
                 logging.info(f'Start Iteration {self.n_iteration} ')
                 self.create_next_generation(**kwargs)
                 logging.info(f'Iteration {self.n_iteration} has been completed in {round(time.time() - s, 1)} s')
+                if self.__everything_is_dead():
+                    n_dead = len(self.get_dead_end_smis())
+                    logging.warning(f'The accessible chemical space is exhausted for these '
+                                    f'settings: every molecule of the population and every seed '
+                                    f'molecule is a dead end ({n_dead} molecules in total cannot '
+                                    f'generate anything new). '
+                                    f'Best score: {self.get_best_dock_score()}. '
+                                    f'Stop run after {self.n_iteration} iterations')
+                    break
+
                 if self.max_n_mols is not None and self.__stop_by_n_saved_mols():
                     break
                 # FIX F19: the improvement method used a hard coded 10 instead of
@@ -1374,11 +1412,14 @@ class GeneticAlgorithm(object):
                             f'It will be replaced by random mols from the current population.\n')
             # FIX F1: no randrange on a numpy Generator, the old loop replaced nothing and could not end. See FIXES.md
             smi_failed_docking_set = set(smi_failed_docking)
+            # FIX F22: a dead end must not be copied into another slot. See FIXES.md
+            dead_smis = self.get_dead_end_smis()
             for population in self.current_replicas_populations:
                 for idx, chromosome in enumerate(population.chromosomes):
                     if chromosome.GetProp('__smi') in smi_failed_docking_set:
                         docked_idxs = [i for i, mol in enumerate(population.chromosomes)
-                                       if i != idx and mol.GetProp('__smi') not in smi_failed_docking_set]
+                                       if i != idx and mol.GetProp('__smi') not in smi_failed_docking_set
+                                       and mol.GetProp('__smi') not in dead_smis]
                         if not docked_idxs:
                             logging.warning(f'No successfully docked molecule is left in population '
                                             f'{population.n} to replace {chromosome.GetProp("_Name")} '
@@ -1608,6 +1649,44 @@ def fitness_func(chromosomes):
     return round(mean_fitness_genes, 3)
 
 
+def log_dead_end_summary(g):
+    """
+    FIX F22: how much of the explored space turned out to be terminal, and how much of that was the
+    machine (a mutation which ran into the timeout) rather than the chemistry. See FIXES.md
+
+    :param g: the GeneticAlgorithm of the finished run
+    """
+    def percent(part, total):
+        return f'{round(100 * part / total, 1)} %' if total else '0 %'
+
+    conn = g.get_conn()
+    try:
+        n_dead_generated, n_generated, n_dead_seeds, n_seeds = database.get_dead_end_counts(conn)
+        dead_smis = database.get_dead_end_smis(conn)
+    finally:
+        conn.close()
+
+    timeout_fname = f'{os.path.splitext(g.out_dbname)[0]}_timeout_mols.log'
+    n_timeout = 0
+    if os.path.isfile(timeout_fname):
+        with open(timeout_fname) as f:
+            n_timeout = sum(1 for line in f if line.strip())
+
+    population_smis = {mol.GetProp('__smi') for population in g.current_replicas_populations
+                       for mol in population.chromosomes}
+    n_dead_in_population = len(population_smis & dead_smis)
+    n_dead = n_dead_generated + n_dead_seeds
+
+    logging.info(f'Dead ends: {n_dead_generated} of {n_generated} generated molecules '
+                 f'({percent(n_dead_generated, n_generated)}) and {n_dead_seeds} of {n_seeds} seed '
+                 f'molecules ({percent(n_dead_seeds, n_seeds)}) cannot generate anything new any '
+                 f'more. {n_timeout} of these {n_dead} molecules ran into the timeout '
+                 f'({percent(n_timeout, n_dead)}'
+                 f'{", listed in " + timeout_fname if n_timeout else ""}). '
+                 f'Population at the end: {n_dead_in_population} of {len(population_smis)} '
+                 f'molecules are dead ends.')
+
+
 def main():
     parser = argparse.ArgumentParser(description='Fragment mutation within binding pocket with Autodock Vina.',
                                      formatter_class=argparse.ArgumentDefaultsHelpFormatter)
@@ -1821,6 +1900,8 @@ def main():
         # this will ignore stored values of those args which were supplied via command line;
         # allowed command line args have precedence over stored ones, others will be ignored
         supplied_args = get_supplied_args(parser)
+        # FIX F22: the dead end marks are only valid for the fragment DB they were made with
+        stored_fragment_db = args_dict.get('db')
         # allow update of only given arguments
         # FIX C5: --config may be updated on a restart. See FIXES.md
         supplied_args = tuple(arg for arg in supplied_args if arg in ['output', 'db',
@@ -1842,6 +1923,12 @@ def main():
             raise ValueError(f'The stored mutation_rate is {args.mutation_rate}, so this run used '
                              f'the crossover, which is not implemented yet. Only mutation_rate 1 '
                              f'is supported.')
+        if 'db' in supplied_args and stored_fragment_db != args.db:
+            n_cleared = database.clear_dead_ends(args.output)
+            logging.warning(f'Another fragment DB is used ({stored_fragment_db} -> {args.db}), so '
+                            f'the dead end marks of {n_cleared} molecules were removed: they can '
+                            f'have replacements again.')
+
         iteration = database.get_last_iter_from_db(args.output)
         # FIX F3: reachable now, get_last_iter_from_db returns None for an empty DB. See FIXES.md
         if iteration is None:
@@ -1858,6 +1945,8 @@ def main():
         iteration = None
 
     database.ensure_column_exists(args.output, 'mols', 'tanimoto', 'REAL')
+    # FIX F22: molecules which cannot generate anything new any more. See FIXES.md
+    database.ensure_column_exists(args.output, 'mols', 'dead_end', 'INTEGER DEFAULT 0')
 
     # FIX C5: a config with missing files is reported at startup. See FIXES.md
     if args.config is not None:
@@ -1970,6 +2059,7 @@ def main():
 
         logging.debug(f'Finish {g.n_iteration} in {round(time.time() - s, 3)} s. \n'
                   f'Final best docking score ({g.dock_scoring}): {g.get_best_dock_score()}')
+        log_dead_end_summary(g)
     finally:
         logging.debug(f'Finish {g.n_iteration} in {round(time.time() - s, 3)} s')
 

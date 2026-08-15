@@ -605,6 +605,100 @@ def get_raw_block_column(conn):
     return None
 
 
+def get_alive_docked_mol_terms(conn):
+    """
+    Returns (smi, docking_score, mol_fitness) of every docked molecule which is not a dead end.
+    These are the candidates from which a dead end is replaced.
+
+    :param conn:
+    :return: list of tuples
+    """
+    cur = conn.cursor()
+    res = list(cur.execute("SELECT smi, docking_score, mol_fitness FROM mols "
+                           "WHERE docking_score IS NOT NULL AND COALESCE(dead_end, 0) = 0"))
+    cur.close()
+    return res
+
+
+def get_dead_end_smis(conn):
+    """
+    Returns the SMILES of the molecules which were marked as dead ends: they generated no new
+    molecule any more, so they are not mutated and not drawn into a population again. They stay in
+    DB with all their results.
+
+    :param conn:
+    :return: set of SMILES
+    """
+    cur = conn.cursor()
+    res = {row[0] for row in cur.execute("SELECT smi FROM mols WHERE dead_end = 1")}
+    cur.close()
+    return res
+
+
+def mark_dead_ends(conn, smi_list):
+    """
+    Mark molecules as dead ends. Nothing is deleted, only the flag is set.
+
+    :param conn:
+    :param smi_list: SMILES of the molecules to mark
+    :return: number of marked molecules
+    """
+    if not smi_list:
+        return 0
+    cur = conn.cursor()
+    cur.executemany("UPDATE mols SET dead_end = 1 WHERE smi = ?", [(smi,) for smi in smi_list])
+    conn.commit()
+    cur.close()
+    return len(set(smi_list))
+
+
+def clear_dead_ends(db_fname):
+    """
+    Remove every dead end mark, e.g. when another fragment DB is used and the molecules can have
+    replacements again.
+
+    :param db_fname:
+    :return: number of molecules which were marked
+    """
+    with sqlite3.connect(db_fname) as conn:
+        cur = conn.cursor()
+        cur.execute("UPDATE mols SET dead_end = 0 WHERE COALESCE(dead_end, 0) = 1")
+        n_cleared = cur.rowcount
+        conn.commit()
+        cur.close()
+    return n_cleared
+
+
+def get_dead_end_counts(conn):
+    """
+    Dead ends of the generated molecules and of the seed molecules, each with their total. The
+    generated molecules are counted as by get_n_saved_mols(), i.e. only the docked ones, so that the
+    two numbers of a percentage always describe the same set of molecules.
+
+    :param conn:
+    :return: (dead generated, generated, dead seeds, seeds)
+    """
+    cur = conn.cursor()
+    dead_generated, n_generated = list(cur.execute(
+        "SELECT SUM(COALESCE(dead_end, 0)), COUNT(*) FROM mols "
+        "WHERE parent_id IS NOT NULL AND docking_score IS NOT NULL"))[0]
+    dead_seeds, n_seeds = list(cur.execute(
+        "SELECT SUM(COALESCE(dead_end, 0)), COUNT(*) FROM mols WHERE parent_id IS NULL"))[0]
+    cur.close()
+    return dead_generated or 0, n_generated, dead_seeds or 0, n_seeds
+
+
+def get_n_dead_ends(conn):
+    """
+    :param conn:
+    :return: int number of molecules which are marked as dead ends
+    """
+    cur = conn.cursor()
+    n = list(cur.execute("SELECT COUNT(*) FROM mols WHERE dead_end = 1"))[0][0]
+    cur.close()
+    return n
+
+
 def get_all_smis(conn):
     """
     Returns the SMILES of every molecule stored in DB, generated ones and starting structures.
