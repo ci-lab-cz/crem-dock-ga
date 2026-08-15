@@ -1070,16 +1070,6 @@ class GeneticAlgorithm(object):
         # TODO add function score only to x-ray coordinates?
         # self.__make_docking(score_only=True)
 
-        # FIX F20: the pool of known molecules has to contain everything which is already in DB, not
-        # only the molecules which were selected into the population - the molecules generated for
-        # the initial population but not selected are in DB as well. See FIXES.md
-        if not self.return_duplicates:
-            conn = self.get_conn()
-            try:
-                self.smi_uniq_pool.update(database.get_all_smis(conn))
-            finally:
-                conn.close()
-
         logging.debug(f'smi_uniq_pool: {self.smi_uniq_pool}')
         conn = self.get_conn()
         try:
@@ -1308,6 +1298,21 @@ class GeneticAlgorithm(object):
                 # self.pool.close()
                 # self.pool.join()
                 # _POOL = None
+
+            # FIX F20: the pool of known molecules has to hold everything which is in DB before the
+            # iterations start, otherwise a molecule can be generated again although it is stored
+            # already. This is the place which is reached by all three ways into the loop: a new
+            # run, a restart of the initial iteration (both create the first generation above, which
+            # is what fills the DB) and a restart of a later iteration (restore_population_from_db()
+            # in main()). See FIXES.md
+            if not self.return_duplicates:
+                conn = self.get_conn()
+                try:
+                    self.smi_uniq_pool.update(database.get_all_smis(conn))
+                finally:
+                    conn.close()
+                logging.debug(f'{len(self.smi_uniq_pool)} molecules of the DB are known and will '
+                              f'not be generated again')
 
             if self.max_n_mols is not None:
                 self.n_saved_mols = self.get_n_saved_mols()
