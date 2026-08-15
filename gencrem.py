@@ -982,20 +982,22 @@ class GeneticAlgorithm(object):
 
             elif self.convergence_method == 'improvement':
                 new_best_score = self.get_best_dock_score()
-                if self.best_dock_score is not None:
+                if self.best_dock_score is not None and new_best_score is not None:
+                    # FIX F19: qvina and vina-gpu matched neither of the two former branches
+                    # ('gnina' and ['vina', 'smina']), so the counter never moved and the run never
+                    # converged with those programs. Only gnina maximizes the score, every other
+                    # program minimizes it - the same rule as in get_best_dock_score(). See FIXES.md
                     if self.dock_scoring == 'gnina':
-                        if self.best_dock_score >= new_best_score:
-                            self.duplication_mol_rate_iter_count += 1
-                        else:
-                            self.duplication_mol_rate_iter_count = 0
-                    if self.dock_scoring in ['vina', 'smina']:
-                        if self.best_dock_score <= new_best_score:
-                            self.duplication_mol_rate_iter_count += 1
-                        else:
-                            self.duplication_mol_rate_iter_count = 0
+                        improved = new_best_score > self.best_dock_score
+                    else:
+                        improved = new_best_score < self.best_dock_score
+                    if improved:
+                        self.duplication_mol_rate_iter_count = 0
+                    else:
+                        self.duplication_mol_rate_iter_count += 1
 
-                logging.warning(f'improvement_mol_rate_iter_count: {self.duplication_mol_rate_iter_count}. '
-                                f'Best score: {self.best_dock_score}. New score: {new_best_score}')
+                logging.debug(f'improvement_mol_rate_iter_count: {self.duplication_mol_rate_iter_count}. '
+                              f'Best score: {self.best_dock_score}. New score: {new_best_score}')
 
                 self.best_dock_score = new_best_score
         else:
@@ -1313,14 +1315,19 @@ class GeneticAlgorithm(object):
                 logging.info(f'Iteration {self.n_iteration} has been completed in {round(time.time() - s, 1)} s')
                 if self.max_n_mols is not None and self.__stop_by_n_saved_mols():
                     break
-                if self.stop_if_converged and (
-                        (self.convergence_method == 'duplication' and self.duplication_mol_rate_iter_count >= self.n_iter_converged)
-                        or (self.convergence_method == 'improvement' and self.duplication_mol_rate_iter_count >= 10)):
-                    logging.warning('Run has converged. The stop_if_converged argument is used and '
-                                    f'the convergence rate condition has exceed {self.duplication_mol_rate_iter_count} iterations. '
+                # FIX F19: the improvement method used a hard coded 10 instead of
+                # --n_iter_converged, so the option silently did nothing for it. See FIXES.md
+                if self.stop_if_converged and self.duplication_mol_rate_iter_count >= self.n_iter_converged:
+                    if self.convergence_method == 'duplication':
+                        reason = (f'the rate of duplicated molecules was >= {self.convergence_rate} '
+                                  f'for the last {self.duplication_mol_rate_iter_count} iterations. '
+                                  f'Last rate: {self.current_duplication_mol_iter_rate}. ')
+                    else:
+                        reason = (f'the best docking score did not improve for the last '
+                                  f'{self.duplication_mol_rate_iter_count} iterations. ')
+                    logging.warning(f'Run has converged. The stop_if_converged argument is used and '
+                                    f'{reason}'
                                     f'Method: {self.convergence_method}. '
-                                    f'Threshold duplication molecules rate value: {self.convergence_rate}.'
-                                    f'Last duplication molecules rate: {self.current_duplication_mol_iter_rate}. '
                                     f'Best score: {self.best_dock_score}. '
                                     f'Stop run after {self.n_iteration} iterations')
                     break
