@@ -59,7 +59,7 @@ usage: gencrem.py [-h] [-i FILENAME] -o FILENAME [--hostfile FILENAME] [--log FI
                   [--n_mols N_MOLS] [--population_size POPULATION_SIZE] [--population_replicas {1}] [--mutation_rate MUTATION_RATE] [--elitism] [--minimize_fitness]
                   [--max_lifetime MAX_LIFETIME] [--mode {parallel,survival}] [--norm_func {softmax,piecewise}] [--stop_if_converged]
                   [--convergence_rate CONVERGENCE_RATE] [--convergence_method {duplication,improvement}] [--no_duplicates] [--no_contrib] [--rmsd RMSD] [--mw MW]
-                  [--rtb RTB] [--logp LOGP] [--tpsa TPSA] [--plif [PLIF ...]] [--plif_cutoff NUMERIC]
+                  [--rtb RTB] [--logp LOGP] [--tpsa TPSA] [--plif [PLIF ...]]
                   [--plif_map [scaled values for each PLIF similarity value: 0 contacts, 1 contact ... any Nth contacts ...]] [--no_tautomerization] [--no_redock]
                   [--protonation PROTONATION] [--protein_h protein.pdb] [--program STRING] [--config FILENAME]
 
@@ -141,8 +141,6 @@ Additional molecule parameters:
   --plif [PLIF ...]     list of protein-ligand interactions compatible with ProLIF. Dot-separated names of each interaction which should be observed for a ligand.
                         Derive these names from a reference ligand. Example: ASP115.HBDonor or ARG34.A.Hydrophobic. Choose interaction type from [Hydrophobic,
                         HBDonor, HBAcceptor, Anionic, Cationic, CationPi, PiCation, FaceToFace, EdgeToFace, MetalAcceptor] (default: None)
-  --plif_cutoff NUMERIC
-                        cutoff of Tversky similarity, value between 0 and 1. (default: 1)
   --plif_map [scaled values for each PLIF similarity value: 0 contacts, 1 contact ... any Nth contacts ...]
                         Example: 0 0.5 0.9 1 (default: None)
 
@@ -181,8 +179,13 @@ gencrem.py -i example/2btr_A_ligand_protected_atoms.sdf -o output.db \
 ### Protein-ligand interaction fingerprints (ProLIF) generation
 To force GenCReM to preserve important contacts, use additional arguments:
 ```
---plif leu83.a.hbdonor leu83.a.hbacceptor --plif_cutoff 0.5 --plif_map 0 0.5 0.9
+--plif leu83.a.hbdonor leu83.a.hbacceptor --plif_map 0 0.5 0.9
 ```
+`--plif_map` gives one value per number of observed reference contacts: with two `--plif` patterns, `0 0.5 0.9` scores a molecule with no contact as 0, with one contact as 0.5 and with both as 0.9. A value of 0 rejects the molecule, so a required minimum of contacts is expressed by leading zeros:
+```
+--plif leu83.a.hbdonor leu83.a.hbacceptor --plif_map 0 0 0.9   # both contacts are mandatory
+```
+Without `--plif_map` the PLIF similarity itself (0 to 1) is used as the score.
 
 ### Preserve the substructure/scaffold of the input molecule
 - Input SDF should not contain hydrogens, or hydrogens should be listed after heavy atoms; otherwise protected IDs can be broken and will not be correctly transferred to child molecules.

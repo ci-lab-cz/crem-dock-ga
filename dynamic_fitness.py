@@ -237,8 +237,7 @@ def get_sigmoid_param_dict(db_fname, terms, terms_maximize, terms_minimize,
     :param terms:
     :param terms_maximize:
     :param terms_minimize:
-    :param plif_cutoff:
-    :param max_rmsd:
+    :param cutoff_dict:
     :return:
     """
     dynamic_sigmoid_param_dict = defaultdict(dict) #'midpoint': {}, 'curve_rate': {}

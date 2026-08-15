@@ -72,7 +72,7 @@ class GeneticAlgorithm(object):
                  max_mw=450, max_rmsd=None, max_rtb=4, max_logp=6, max_tpsa=120,
                  dask_client=None, population_replicas=1, generations=10,
                  mutation_rate=0.7, elitism=True, maximise_fitness=True, population_size=10,
-                 protonation=None, plif_list=None, protein_h=None, plif_cutoff=1, plif_sim_map=None,
+                 protonation=None, plif_list=None, protein_h=None, plif_sim_map=None,
                  min_tanimoto=0, max_tanimoto=None, prefix=None, dock_program='vina',
                  ncpu=1, return_duplicates=True, max_lifetime=10, gen_mode='parallel',
                  norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplicate',
@@ -233,7 +233,6 @@ class GeneticAlgorithm(object):
         if max_rmsd:
             self.terms.append('rmsd')
 
-        # self.cutoff_dict = {'plif_sim': plif_cutoff, 'rmsd': max_rmsd}
         self.cutoff_dict = {}
         if max_rmsd is not None:
             self.cutoff_dict['rmsd'] = max_rmsd
@@ -1722,9 +1721,6 @@ def main():
                               'Choose interaction type from '
                               '[Hydrophobic, HBDonor, HBAcceptor, Anionic, Cationic, CationPi, PiCation,'
                               ' FaceToFace, EdgeToFace, MetalAcceptor]')
-    parser3.add_argument('--plif_cutoff', metavar='NUMERIC', default=1, required=False,
-                         type=arg_types.similarity_value_type,
-                         help='cutoff of Tversky similarity, value between 0 and 1.')
     parser3.add_argument('--plif_map', metavar='scaled values for each plif similarity value'
                                                '0 contacts, 1 contact ... any Nth contacts',
                          default=None, required=False, type=float,
@@ -1889,7 +1885,6 @@ def main():
                          min_tanimoto=args.min_tanimoto,
                          max_tanimoto=args.max_tanimoto,
                          protein_h=args.protein_h,
-                         plif_cutoff=args.plif_cutoff,
                          dock_program=args.program,
                          fitness_chromosome_function=fitness_gene,
                          fitness_population_function=fitness_func,
