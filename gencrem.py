@@ -733,9 +733,12 @@ class GeneticAlgorithm(object):
                                                           add_sql=f'AND docking_score IS NOT NULL'
                                                           # add_sql=f'AND (mol_fitness IS NULL OR mol_fitness {threshold_operator} 1e-08)'
                                                           ))
+                # FIX F23: a molecule whose docking failed has no score, and this debug line used to
+                # raise KeyError instead of logging - the same guard as for mol_fitness below.
+                # See FIXES.md
                 logging.debug(f'Length: {len(new_mols)} '
                               f'Init mols: {[i.GetProp("_Name") for i in new_mols]} '
-                              f'Init mols scores: {[i.GetDoubleProp("_docking_score") for i in new_mols]} '
+                              f'Init mols scores: {[i.GetDoubleProp("_docking_score") for i in new_mols if i.HasProp("_docking_score")]} '
                               f'Init mols mol_fitness: {[i.GetDoubleProp("_mol_fitness") for i in new_mols if i.HasProp("_mol_fitness")]} '
                               f'New mols: {len(to_add_smi_list)} '
                               f'Return n mol: {return_n_mol} '
@@ -1065,6 +1068,21 @@ class GeneticAlgorithm(object):
                 """)
 
         self.make_docking(rescore_only=rescore_only and not to_make_docking)  # not to_make_docking)
+
+        # FIX F23: without a single docked input molecule the run cannot start, and it used to fail
+        # much later with a confusing error. The docking program, its config or the protein files
+        # are the usual reason. See FIXES.md
+        conn = self.get_conn()
+        try:
+            n_docked = list(conn.execute('SELECT COUNT(*) FROM mols WHERE docking_score IS NOT NULL'
+                                         ' AND parent_id IS NULL'))[0][0]
+            n_input = list(conn.execute('SELECT COUNT(*) FROM mols WHERE parent_id IS NULL'))[0][0]
+        finally:
+            conn.close()
+        if not n_docked:
+            raise RuntimeError(f'None of the {n_input} input molecules could be docked. Check the '
+                               f'docking program (--program {self.dock_program}), its configuration '
+                               f'(--config {self.config}) and the protein files it refers to.')
 
         self._create_init_mols(max_attempt=max_attempt, restart=restart,
                                tautomerization=self.tautomerization, **kwargs)
