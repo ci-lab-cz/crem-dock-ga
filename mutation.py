@@ -40,6 +40,28 @@ def calc_duplicated_mol_rate(population_size, n_new_mols):
     return round(n_duplicated_mol / population_size, 3)
 
 
+def get_idxs_without_new_mol(population, new_smis):
+    """
+    Chromosome indexes of a population which did not generate a new molecule in this iteration -
+    no candidate from CReM, everything rejected by the filters, only molecules which are already in
+    DB, or a timeout. The cause is not distinguished, in all these cases the molecule did not extend
+    the search. "Only molecules which are already in DB" cannot be seen in the mutation result
+    itself: with duplicates allowed such a molecule is returned like a new one and is dropped only
+    when it is inserted, therefore the really inserted SMILES are compared here.
+
+    :param population: Population whose mutation attribute holds (chromosome index, generated
+                       SMILES) and whose idx_to_mutate/idx_to_crossover hold what was attempted
+    :param new_smis: SMILES which were inserted into DB in this iteration
+    :return: sorted list of chromosome indexes
+    """
+    new_smis = set(new_smis)
+    generated = collections.defaultdict(set)
+    for n_chromosome, mutation_smi in population.mutation:
+        generated[n_chromosome].add(mutation_smi)
+    attempted = {idx for _, idx in population.idx_to_mutate + population.idx_to_crossover}
+    return sorted(idx for idx in attempted if not generated[idx] & new_smis)
+
+
 def mutate_replicas_populations(db_fname,
                                 replicas_populations,
                                 smi_uniq_pool,
@@ -189,15 +211,6 @@ def mutate_replicas_populations(db_fname,
     #     for n_population, n_chromosome in failed_mutations:
     #         new_replicas_population[n_population].mutation.append((n_chromosome, None))
 
-    logging.debug(f'Failed mutations for {[new_replicas_population[n_population].chromosomes[n_chromosome].GetProp("_Name") for n_population, n_chromosome in failed_mutations]}')
-    if failed_mutations:
-        for n_population, n_chromosome in failed_mutations:
-            initial_mol = Chem.Mol(random_object.choice(initial_mols_list, size=1, replace=False)[0])
-            mol = new_replicas_population[n_population].chromosomes[n_chromosome]
-            if mol.GetProp('__smi') != initial_mol.GetProp('__smi'):
-                initial_mol.SetIntProp('__lifetime', 0)
-                new_replicas_population[n_population].chromosomes[n_chromosome] = initial_mol
-
     prepared_data_to_db_list = prepared_data_to_db_list_crossover + prepared_data_to_db_list_mutation
 
     logging.debug(f'finish mutate new replicas_populations. Time: {round(time.time() - s, 3)} s. '
@@ -213,7 +226,9 @@ def mutate_replicas_populations(db_fname,
 
     conn = sqlite3.connect(db_fname)
     try:
-        prepared_data_to_db_list_mutation_new, _, n_mol = database.check_insert_data_for_duplicates_in_db(
+        # new_smis tells a molecule which generated something new from one which only regenerated
+        # molecules that are already in DB (see get_idxs_without_new_mol)
+        prepared_data_to_db_list_mutation_new, new_smis, n_mol = database.check_insert_data_for_duplicates_in_db(
             conn=conn,
             data=prepared_data_to_db_list,
             n_mol=n_mol,
@@ -241,6 +256,27 @@ def mutate_replicas_populations(db_fname,
                                                    n_new_mols=len(prepared_data_to_db_list_new))
     logging.info(f'Iteration {n_iteration} '
                  f'duplicated_mol_rate: {duplicated_mol_rate} ')
+
+    # which molecules did not extend the search in this iteration (see "Dead-end molecules" in
+    # TODO.md - they are candidates to be replaced and to be marked as dead ends)
+    for population in new_replicas_population:
+        idxs_without_new_mol = get_idxs_without_new_mol(population, new_smis)
+        if idxs_without_new_mol:
+            logging.info(f'Iteration {n_iteration} population {population.n}: '
+                         f'{len(idxs_without_new_mol)} of {len(population.chromosomes)} molecules '
+                         f'generated nothing new')
+            logging.debug(f'Iteration {n_iteration} population {population.n} molecules without a '
+                          f'new molecule: '
+                          f'{[population.chromosomes[idx].GetProp("__smi") for idx in idxs_without_new_mol]}')
+
+    # molecules for which the mutation returned nothing at all are replaced by an initial molecule
+    logging.debug(f'Failed mutations for {[new_replicas_population[n_population].chromosomes[n_chromosome].GetProp("_Name") for n_population, n_chromosome in failed_mutations]}')
+    for n_population, n_chromosome in failed_mutations:
+        initial_mol = Chem.Mol(random_object.choice(initial_mols_list, size=1, replace=False)[0])
+        mol = new_replicas_population[n_population].chromosomes[n_chromosome]
+        if mol.GetProp('__smi') != initial_mol.GetProp('__smi'):
+            initial_mol.SetIntProp('__lifetime', 0)
+            new_replicas_population[n_population].chromosomes[n_chromosome] = initial_mol
 
     cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'protected_user_canon_ids',
             'protected_fragment', 'parent_original_id', 'tanimoto']

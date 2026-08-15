@@ -607,13 +607,18 @@ def get_raw_block_column(conn):
 
 def get_n_saved_mols(conn):
     """
-    Returns the number of generated molecules stored in DB.
+    Returns the number of generated and successfully docked molecules stored in DB.
     Starting structures (parent_id IS NULL) are not counted.
+
+    FIX F17: molecules without a docking score used to be counted as well, so a run stopped by
+    --n_mols could contain fewer scored molecules than requested. See FIXES.md
+
     :param conn:
-    :return: int number of generated molecules in DB
+    :return: int number of generated molecules with a docking score in DB
     """
     cur = conn.cursor()
-    n_mol = list(cur.execute("SELECT COUNT(*) FROM mols WHERE parent_id IS NOT NULL"))[0][0]
+    n_mol = list(cur.execute("SELECT COUNT(*) FROM mols "
+                             "WHERE parent_id IS NOT NULL AND docking_score IS NOT NULL"))[0][0]
     cur.close()
     return n_mol
 
