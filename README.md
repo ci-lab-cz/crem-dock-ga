@@ -96,13 +96,14 @@ CReM parameters:
                         context radius for replacement. (default: 3)
   --min_freq MIN_FREQ   frequency of occurrence of the fragment in the source database. (default: 0)
   --replace_cycles      look for a replacement of a fragment containing cycles regardless of fragment size. (default: False)
-  --max_size MAX_SIZE   maximum number of heavy atoms in a fragment to replace. By default, calculated automatically based on docking score. The user preset value will
-                        be ignored for molecules with no replacements found with such parameters. (default: None)
-  --max_inc MAX_INC     maximum change in the number of heavy atoms in replacing fragments relative to the number in the replaced one. By default, calculated
-                        automatically based on MW. The user preset value will be ignored for molecules with no replacements found with such parameters. (default: None)
-  --min_inc MIN_INC     default minimum change in the number of heavy atoms in replacing fragments relative to the number in the replaced one. Negative values mean the
-                        replacing fragments are smaller than the replaced one by the specified number of heavy atoms. By default, calculated automatically based
-                        on MW. The user preset value will be ignored for molecules with no replacements found with such parameters. (default: None)
+  --max_size MAX_SIZE   maximum number of heavy atoms in a fragment to replace. If it is not given, the CReM default (8) is used. A molecule for which no
+                        replacement is found with these parameters is searched once more with replace_cycles enabled, the other parameters are not relaxed.
+                        (default: None)
+  --max_inc MAX_INC     maximum change in the number of heavy atoms in replacing fragments relative to the number in the replaced one. If it is not given, it is
+                        calculated for every molecule from its MW and --mw (the closer to the limit, the smaller the allowed growth). (default: None)
+  --min_inc MIN_INC     minimum change in the number of heavy atoms in replacing fragments relative to the number in the replaced one. A negative value means the
+                        replacing fragment may be smaller than the replaced one by that number of heavy atoms. If it is not given, it is calculated for every
+                        molecule from its MW. (default: None)
 
 Genetic parameters:
   --n_iteration N_ITERATION

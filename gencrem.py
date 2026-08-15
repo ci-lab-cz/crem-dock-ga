@@ -1727,19 +1727,22 @@ def main():
     parser1.add_argument('--replace_cycles', action='store_true', default=False,
                          help='looking for replacement of a fragment containing cycles irrespectively of the fragment size.')
     parser1.add_argument('--max_size', default=None, type=int,
-                         help='maximum number of heavy atoms in a fragment to replace.'
-                              'By default, calculate automatically based on docking score.'
-                              'The user preset value will be ignored for the molecules with no replacements with such parameters.')
+                         help='maximum number of heavy atoms in a fragment to replace. '
+                              'If it is not given, the CReM default (8) is used. '
+                              'A molecule for which no replacement is found with these parameters '
+                              'is searched once more with replace_cycles enabled, the other '
+                              'parameters are not relaxed.')
     parser1.add_argument('--max_inc', default=None, type=int,
-                         help='maximum change of a number of heavy atoms in replacing fragments to a number of heavy atoms in replaced one.'
-                              'By default, calculate automatically based on MW.'
-                              'The user preset value will be ignored for the molecules with no replacements with such parameters.')
+                         help='maximum change of a number of heavy atoms in replacing fragments to '
+                              'a number of heavy atoms in replaced one. '
+                              'If it is not given, it is calculated for every molecule from its MW '
+                              'and --mw (the closer to the limit, the smaller the allowed growth).')
     parser1.add_argument('--min_inc', default=None, type=int,
-                         help='default minimum change of a number of heavy atoms in replacing fragments to a number of heavy atoms in'
-                              'replaced one. Negative value means that the replacing fragments would be smaller than the replaced'
-                              'one on a specified number of heavy atoms. '
-                              'By default, calculate automatically based on MW.'
-                              'The user preset value will be ignored for the molecules with no replacements with such parameters.')
+                         help='minimum change of a number of heavy atoms in replacing fragments to '
+                              'a number of heavy atoms in replaced one. A negative value means that '
+                              'the replacing fragment may be smaller than the replaced one by that '
+                              'number of heavy atoms. If it is not given, it is calculated for every '
+                              'molecule from its MW.')
 
     parser2 = parser.add_argument_group('Genetic parameters')
     parser2.add_argument('--n_iteration', type=int, default=None, required=False,
