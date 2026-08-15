@@ -56,10 +56,10 @@ python gencrem.py -h
 
 usage: gencrem.py [-h] [-i FILENAME] -o FILENAME [--hostfile FILENAME] [--log FILENAME] [--prefix STRING] [-c NCPU] [--seed SEED] [-d fragments.db] [-r RADIUS]
                   [--min_freq MIN_FREQ] [--replace_cycles] [--max_size MAX_SIZE] [--max_inc MAX_INC] [--min_inc MIN_INC] [--n_iteration N_ITERATION]
-                  [--n_mols N_MOLS] [--population_size POPULATION_SIZE] [--population_replicas {1}] [--mutation_rate MUTATION_RATE] [--elitism] [--minimize_fitness]
+                  [--n_mols N_MOLS] [--population_size POPULATION_SIZE] [--population_replicas {1}] [--mutation_rate {1}] [--elitism] [--minimize_fitness]
                   [--max_lifetime MAX_LIFETIME] [--mode {parallel,survival}] [--norm_func {softmax,piecewise}] [--stop_if_converged]
                   [--convergence_rate CONVERGENCE_RATE] [--convergence_method {duplication,improvement}] [--no_duplicates] [--no_contrib] [--rmsd RMSD] [--mw MW]
-                  [--rtb RTB] [--logp LOGP] [--tpsa TPSA] [--plif [PLIF ...]]
+                  [--allow_duplicates] [--rtb RTB] [--logp LOGP] [--tpsa TPSA] [--plif [PLIF ...]]
                   [--plif_map [scaled values for each PLIF similarity value: 0 contacts, 1 contact ... any Nth contacts ...]] [--no_tautomerization] [--no_redock]
                   [--protonation PROTONATION] [--protein_h protein.pdb] [--program STRING] [--config FILENAME]
 
@@ -83,7 +83,10 @@ options:
   --seed SEED           Seed for the Random class (default: None)
   --population_size POPULATION_SIZE
                         Size of replica populations (default: 20)
-  --no_duplicates       Do not allow generating duplicate candidates that were already generated (default: False)
+  --allow_duplicates    Allow the generator to return a molecule which is already stored in the output DB. By default a molecule is mutated until it produces a
+                        molecule which is not in the DB yet, and a known molecule is returned only when the molecule has no unknown replacement left.
+                        (default: False)
+  --no_duplicates       Deprecated, this is the default behaviour now. The option is still accepted so that existing scripts keep working. (default: False)
   --no_contrib          Do not use atom contribution (default: False)
 
 CReM parameters:
@@ -112,8 +115,8 @@ Genetic parameters:
                         counted. If --n_iteration is supplied as well, the run is stopped by whichever
                         criterion is reached first. The run is also stopped if no new molecules were saved for the last --n_iter_converged iterations.
                         By default, the run is stopped by the number of generations. (default: None)
-  --mutation_rate MUTATION_RATE
-                        Rate of mutation operation (default: 0.7)
+  --mutation_rate {1}   Rate of mutation operation. A value below 1 would pass the remaining molecules of a population to the crossover, which is not implemented
+                        yet, so only 1 is accepted: every molecule is mutated. (default: 1)
   --elitism             Preserve the best-fitting molecule for the new replicas populations (default: False)
   --minimize_fitness    Minimize fitness. Default is to maximize. (default: False)
   --max_lifetime MAX_LIFETIME

@@ -71,10 +71,10 @@ class GeneticAlgorithm(object):
                  config, mol_dock_func, priority_func, tautomerization,
                  max_mw=450, max_rmsd=None, max_rtb=4, max_logp=6, max_tpsa=120,
                  dask_client=None, population_replicas=1, generations=10,
-                 mutation_rate=0.7, elitism=True, maximise_fitness=True, population_size=10,
+                 mutation_rate=1, elitism=True, maximise_fitness=True, population_size=10,
                  protonation=None, plif_list=None, protein_h=None, plif_sim_map=None,
                  min_tanimoto=0, max_tanimoto=None, prefix=None, dock_program='vina',
-                 ncpu=1, return_duplicates=True, max_lifetime=10, gen_mode='parallel',
+                 ncpu=1, return_duplicates=False, max_lifetime=10, gen_mode='parallel',
                  norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplicate',
                  n_iter_converged=5, no_contrib=False, verbose=False, seed=None,
                  max_n_mols=None):
@@ -128,6 +128,12 @@ class GeneticAlgorithm(object):
         if population_replicas != 1:
             raise ValueError('Multiple populations per run are no longer supported. '
                              'Set population_replicas to 1.')
+
+        # FIX F21: the crossover is not finished, so only the pure mutation is supported.
+        # See FIXES.md
+        if mutation_rate != 1:
+            raise ValueError('The crossover is not implemented yet, so every molecule has to be '
+                             'mutated. Set mutation_rate to 1.')
 
         self.population_replicas = 1
         self.generations = generations
@@ -1064,6 +1070,16 @@ class GeneticAlgorithm(object):
         # TODO add function score only to x-ray coordinates?
         # self.__make_docking(score_only=True)
 
+        # FIX F20: the pool of known molecules has to contain everything which is already in DB, not
+        # only the molecules which were selected into the population - the molecules generated for
+        # the initial population but not selected are in DB as well. See FIXES.md
+        if not self.return_duplicates:
+            conn = self.get_conn()
+            try:
+                self.smi_uniq_pool.update(database.get_all_smis(conn))
+            finally:
+                conn.close()
+
         logging.debug(f'smi_uniq_pool: {self.smi_uniq_pool}')
         conn = self.get_conn()
         try:
@@ -1661,8 +1677,10 @@ def main():
                         help='Size of a replicas_populations')
     parser2.add_argument('--population_replicas', type=int, default=1, choices=[1], required=False,
                          help='Number of replicas populations. Multiple populations are no longer supported.')
-    parser2.add_argument('--mutation_rate', type=float, default=0.7, required=False,
-                         help='Rate of mutation operation')
+    parser2.add_argument('--mutation_rate', type=float, default=1, choices=[1], required=False,
+                         help='Rate of mutation operation. A value below 1 would pass the remaining '
+                              'molecules of a population to the crossover, which is not implemented '
+                              'yet, so only 1 is accepted: every molecule is mutated.')
     parser2.add_argument('--elitism', action='store_true', default=False,
                          help='Conserve the best fitted molecule to the new replicas_populations')
     # parser.add_argument('--gene_len', type=int, default=20, required=False,
@@ -1697,8 +1715,15 @@ def main():
                               ' in the population higher than --convergence_rate argument value.'
                               'Improvement method: Stop if for the last 5 iterations no improvment of docking score were shown.')
 
+    # FIX F20: not generating known molecules is the default now. See FIXES.md
+    parser.add_argument('--allow_duplicates', action='store_true', default=False,
+                        help='Allow the generator to return a molecule which is already stored in '
+                             'the output DB. By default a molecule is mutated until it produces a '
+                             'molecule which is not in the DB yet, and a known molecule is returned '
+                             'only when the molecule has no unknown replacement left.')
     parser.add_argument('--no_duplicates', action='store_true', default=False,
-                        help='Do not allow generating duplicates candidates which were already generated')
+                        help='Deprecated, this is the default behaviour now. The option is still '
+                             'accepted so that existing scripts keep working.')
     parser.add_argument('--no_contrib', action='store_true', default=False,
                         help='Do not use atom contribution')
 
@@ -1807,6 +1832,11 @@ def main():
         if args.population_replicas != 1:
             raise ValueError('Multiple populations per run are no longer supported. '
                              'Stored population_replicas value must be 1.')
+        # FIX F21: the crossover is not finished, so a run which used it cannot be continued
+        if args.mutation_rate != 1:
+            raise ValueError(f'The stored mutation_rate is {args.mutation_rate}, so this run used '
+                             f'the crossover, which is not implemented yet. Only mutation_rate 1 '
+                             f'is supported.')
         iteration = database.get_last_iter_from_db(args.output)
         # FIX F3: reachable now, get_last_iter_from_db returns None for an empty DB. See FIXES.md
         if iteration is None:
@@ -1895,7 +1925,7 @@ def main():
                          dock_program=args.program,
                          fitness_chromosome_function=fitness_gene,
                          fitness_population_function=fitness_func,
-                         return_duplicates=not args.no_duplicates,
+                         return_duplicates=args.allow_duplicates and not args.no_duplicates,
                          max_lifetime=args.max_lifetime,
                          gen_mode=args.mode,
                          no_contrib=args.no_contrib,

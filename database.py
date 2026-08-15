@@ -605,6 +605,24 @@ def get_raw_block_column(conn):
     return None
 
 
+def get_all_smis(conn):
+    """
+    Returns the SMILES of every molecule stored in DB, generated ones and starting structures.
+
+    FIX F20: used to fill the pool of known molecules of a fresh run. Without duplicates the
+    generator skips the molecules of that pool, so it has to contain everything which is already in
+    DB - a restart loads it (restore_populations_fromdb), a fresh run used to collect only the
+    molecules of the populations. See FIXES.md
+
+    :param conn:
+    :return: set of SMILES
+    """
+    cur = conn.cursor()
+    smis = {row[0] for row in cur.execute("SELECT smi FROM mols")}
+    cur.close()
+    return smis
+
+
 def get_n_saved_mols(conn):
     """
     Returns the number of generated and successfully docked molecules stored in DB.
