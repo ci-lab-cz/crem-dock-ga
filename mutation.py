@@ -866,21 +866,16 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
             population = current_replicas_populations[n]
             parents_mols, children_smi_list, unique_smi = [], [], set()
             for mutation_position, child_smi in population.mutation:
-                parent_smi = population.chromosomes[mutation_position].GetProp('__smi')
-                if not return_duplicates:
-                    if parent_smi in unique_smi:
-                        continue
-                    else:
-                        unique_smi.update(parent_smi)
-                parents_mols.append(population.chromosomes[mutation_position])
-                if child_smi:
-                    if not return_duplicates:
-                        if child_smi in unique_smi:
-                            continue
-                        else:
-                            unique_smi.update(child_smi)
-
+                parent_mol = population.chromosomes[mutation_position]
+                parent_smi = parent_mol.GetProp('__smi')
+                if return_duplicates or parent_smi not in unique_smi:
+                    parents_mols.append(parent_mol)
+                    unique_smi.add(parent_smi)
+                # A repeated parent must not suppress its unique child: they are deduplicated
+                # independently against the same candidate-SMILES set.
+                if child_smi and (return_duplicates or child_smi not in unique_smi):
                     children_smi_list.append(child_smi)
+                    unique_smi.add(child_smi)
 
             children_mols = database.get_mols_from_db(conn=conn, id_list=children_smi_list, id_term='smi')
 
