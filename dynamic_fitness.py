@@ -2,6 +2,8 @@ import time
 from itertools import chain
 from functools import partial
 import numpy as np
+from rdkit import Chem, DataStructs
+from rdkit.Chem import AllChem
 
 import database
 import logging
@@ -46,6 +48,67 @@ def softmax(scores, scoring):
         best_score = min(scores)
         docking_scaled = softmax_vina(scores, alpha=1, best_score=best_score)
     return docking_scaled
+
+
+def apply_fitness_sharing(mols_with_fitness, threshold, radius=3, nbits=2048):
+    """Return temporary selection weights shared by whole-molecule similarity niches.
+
+    Molecules with Morgan-fingerprint Tanimoto similarity greater than or equal to ``threshold``
+    share their selection weight. The molecule itself is part of its niche, while duplicate rows of
+    one molecular identity count once. The shared values are rescaled to the original sum so enabling
+    sharing does not also change the acceptance-temperature heuristic in parallel mode. Neither the
+    input array nor any molecule property is modified.
+
+    :return: ``(molecules_with_shared_weights, niche_sizes)`` in the input order
+    """
+    rows = np.asarray(mols_with_fitness, dtype=object)
+    if len(rows) == 0:
+        return np.empty((0, 2), dtype=object), np.array([], dtype=int)
+
+    fingerprints, identities = [], []
+    for mol in rows[:, 0]:
+        identity = (mol.GetProp('__smi') if mol.HasProp('__smi')
+                    else Chem.MolToSmiles(Chem.RemoveHs(mol), canonical=True,
+                                          isomericSmiles=True))
+        identities.append(identity)
+        try:
+            fingerprints.append(AllChem.GetMorganFingerprintAsBitVect(
+                Chem.RemoveHs(mol), radius, nBits=nbits, useChirality=True))
+        except Exception as error:
+            logging.debug(f'Could not calculate a fingerprint for fitness sharing: {error}')
+            fingerprints.append(None)
+
+    # Fallback padding and --allow_duplicates may put the same molecule into several rows. Niche
+    # size describes distinct chemistry, so every unique molecular identity contributes at most
+    # once. The existing selection/padding behavior itself is deliberately unchanged.
+    unique_fingerprints = {}
+    for identity, fingerprint in zip(identities, fingerprints):
+        unique_fingerprints.setdefault(identity, fingerprint)
+
+    niche_sizes = []
+    for fingerprint in fingerprints:
+        if fingerprint is None:
+            niche_sizes.append(1)
+            continue
+        niche_sizes.append(sum(
+            other is not None and DataStructs.TanimotoSimilarity(fingerprint, other) >= threshold
+            for other in unique_fingerprints.values()))
+
+    original_values = np.asarray(rows[:, 1], dtype=float)
+    shared_values = original_values / np.asarray(niche_sizes, dtype=float)
+    original_sum, shared_sum = original_values.sum(), shared_values.sum()
+    if original_sum > 0 and shared_sum > 0:
+        shared_values *= original_sum / shared_sum
+
+    shared_rows = np.array([[mol, value] for mol, value in zip(rows[:, 0], shared_values)],
+                           dtype=object)
+    for (mol, original), shared, niche_size in zip(rows, shared_values, niche_sizes):
+        smi = mol.GetProp('__smi') if mol.HasProp('__smi') else Chem.MolToSmiles(Chem.RemoveHs(mol))
+        logging.debug(f'Fitness sharing: smi={smi} original_weight={float(original):.8g} '
+                      f'shared_weight={shared:.8g} niche_size={niche_size} '
+                      f'threshold={threshold} radius={radius} nbits={nbits}')
+
+    return shared_rows, np.asarray(niche_sizes, dtype=int)
 
 def _piecewise_asym_sigmoid(s, mu1, mu2, tau1, tau2, score_best, score_node,
                            score_worst, sign, ymax=0.98):

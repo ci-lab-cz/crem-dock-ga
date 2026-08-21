@@ -79,7 +79,7 @@ class GeneticAlgorithm(object):
                  ncpu=1, return_duplicates=False, max_lifetime=10, gen_mode='parallel',
                  norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplicate',
                  n_iter_converged=5, no_contrib=False, verbose=False, seed=None,
-                 max_n_mols=None):
+                 max_n_mols=None, fitness_sharing=None):
         """Instantiate the Genetic Algorithm.
         :type dock_program: gnina or vina
         :param  source_fname: SMILES or SDF with 3D coordinates
@@ -109,6 +109,10 @@ class GeneticAlgorithm(object):
         self.ev_term = 'mol_fitness'  # 'mol_fitness' 'docking_score'
         # self.accept_func = np.exp2
         self.max_lifetime = max_lifetime
+        if fitness_sharing is not None and not 0 < fitness_sharing <= 1:
+            raise ValueError(f'fitness_sharing must be greater than 0 and at most 1: '
+                             f'{fitness_sharing}')
+        self.fitness_sharing = fitness_sharing
         self.gen_mode = gen_mode
         self.norm_func = norm_func
         self.elitism = elitism
@@ -1044,6 +1048,7 @@ class GeneticAlgorithm(object):
                                                                          scoring=self.dock_scoring,
                                                                          mode=self.gen_mode,
                                                                          elitism=self.elitism,
+                                                                         fitness_sharing=self.fitness_sharing,
                                                                          max_lifetime=self.max_lifetime,
                                                                          verbose=self.verbose,
                                                                          norm_func=self.norm_func,
@@ -1427,9 +1432,9 @@ class GeneticAlgorithm(object):
 
     def __log_population_diversity(self):
         """Temporarily log active-population scaffold diversity for diversity experiments."""
-        scaffolds = [molecules.get_diversity_scaffold(mol)
-                     for population in self.current_replicas_populations
-                     for mol in population.chromosomes]
+        population_mols = [mol for population in self.current_replicas_populations
+                           for mol in population.chromosomes]
+        scaffolds = [molecules.get_diversity_scaffold(mol) for mol in population_mols]
         if not scaffolds:
             logging.debug(f'Iteration {self.n_iteration} population diversity: empty population')
             return
@@ -1442,10 +1447,15 @@ class GeneticAlgorithm(object):
             return
 
         counts = Counter(valid_scaffolds)
+        unique_smis = {
+            mol.GetProp('__smi') if mol.HasProp('__smi')
+            else Chem.MolToSmiles(Chem.RemoveHs(mol), canonical=True, isomericSmiles=True)
+            for mol in population_mols}
         largest_scaffold, largest_count = max(counts.items(), key=lambda item: (item[1], item[0]))
         largest_fraction = largest_count / len(valid_scaffolds)
         logging.debug(
-            f'Iteration {self.n_iteration} population diversity: {len(scaffolds)} molecules, '
+            f'Iteration {self.n_iteration} population diversity: {len(scaffolds)} molecules '
+            f'({len(unique_smis)} unique), '
             f'{len(counts)} scaffolds, biggest group {largest_count} ({largest_fraction:.3f}), '
             f'biggest scaffold {largest_scaffold!r}, '
             f'ringless {sum(key.startswith("__ringless__:") for key in valid_scaffolds)}, '
@@ -1782,6 +1792,14 @@ def log_dead_end_summary(g):
                  f'molecules are dead ends.')
 
 
+def fitness_sharing_type(value):
+    """Argparse type for the inclusive whole-molecule similarity threshold."""
+    threshold = float(value)
+    if not 0 < threshold <= 1:
+        raise argparse.ArgumentTypeError('must be greater than 0 and at most 1')
+    return threshold
+
+
 def main():
     parser = argparse.ArgumentParser(description='Fragment mutation within binding pocket with Autodock Vina.',
                                      formatter_class=argparse.ArgumentDefaultsHelpFormatter)
@@ -1869,6 +1887,13 @@ def main():
     #                     help='Mutation: maximum length of each gene')
     parser2.add_argument('--minimize_fitness', action='store_true', default=False,
                          help='To minimize fitness. Default: to maximise')
+    parser2.add_argument('--fitness_sharing', default=None, type=fitness_sharing_type,
+                         help='Opt-in diversity selection. Divide each temporary selection weight '
+                              'by the number of unique candidates with whole-molecule Morgan-'
+                              'fingerprint Tanimoto similarity greater than or equal to this value '
+                              '(e.g. 0.7). '
+                              'The fingerprints use radius 3, 2048 bits and chirality. The value '
+                              'must be greater than 0 and at most 1; mol_fitness is not changed.')
     parser2.add_argument('--max_lifetime', default=20, type=int,
                          help='To prevent population stagnation restart molecule to the initial molecule '
                               'if molecule stays for 20 generations in a row.')
@@ -2005,9 +2030,10 @@ def main():
         supplied_args = tuple(arg for arg in supplied_args if arg in ['output', 'db',
                                                                       'hostfile', 'ncpu',
                                                                       'n_iteration', 'n_mols',
-                                                                      'config'])
+                                                                      'config', 'fitness_sharing'])
         for arg in supplied_args:
-            del args_dict[arg]
+            # A newly introduced option is absent from output DBs created by an older version.
+            args_dict.pop(arg, None)
         args.__dict__.update(args_dict)
         if 'n_mols' in supplied_args and 'n_iteration' not in supplied_args:
             # continue the previous run with the molecule number criterion only,
@@ -2099,6 +2125,7 @@ def main():
                          config=args.config, population_replicas=args.population_replicas,
                          elitism=args.elitism,
                          mutation_rate=args.mutation_rate,
+                         fitness_sharing=args.fitness_sharing,
                          crem_dbname=args.db,
                          maximise_fitness=not args.minimize_fitness,
                          population_size=args.population_size,

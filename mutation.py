@@ -824,7 +824,7 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                     max_lifetime=20, mode='parallel', random_object=None,
                     initial_mols_list=None, elitism=True,
                     return_duplicates=True, pool=None, norm_func='softmax',
-                    verbose=True):
+                    verbose=True, fitness_sharing=None):
     """
     rather accept good mutations than bad using acceptance criterion
 
@@ -916,23 +916,33 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
             if len(mols_with_fitness) < population_size:
                 diff = population_size - len(mols_with_fitness)
                 logging.debug(f'Not enough unique candidates. Add random duplicate mols: {diff} to population')
-                if len(mols_with_fitness) == 0: # no mols were selected
-                    logging.warning('Lost all molecules, no child molecule was generated. '
-                                    'Revert population to init molecules')
-                    initial_mols = [Chem.Mol(i) for i in random_object.choice(initial_mols_list,
-                                    size=min(population_size, len(initial_mols_list)),
-                                                                              replace=False)]
-                    # choose random from db or parents or previous population?
-                    mols_with_fitness = dynamic_fitness.calculate_full_fitness(
-                        parents_and_children_list=initial_mols,
-                        n_mol_fitness_terms=n_mol_fitness_terms,
-                        scoring=scoring, pool=pool, norm_func=norm_func)
-                    # FIX F8: keep the population if nothing has a docking score. See FIXES.md
-                    if len(mols_with_fitness) == 0:
-                        logging.warning(f'No molecule with a docking score is available for '
-                                        f'population {population.n}. The population is kept as is.')
-                        continue
-                    diff = max(0, population_size - len(mols_with_fitness))
+            if len(mols_with_fitness) == 0: # no mols were selected
+                logging.warning('Lost all molecules, no child molecule was generated. '
+                                'Revert population to init molecules')
+                initial_mols = [Chem.Mol(i) for i in random_object.choice(initial_mols_list,
+                                size=min(population_size, len(initial_mols_list)),
+                                                                          replace=False)]
+                # choose random from db or parents or previous population?
+                mols_with_fitness = dynamic_fitness.calculate_full_fitness(
+                    parents_and_children_list=initial_mols,
+                    n_mol_fitness_terms=n_mol_fitness_terms,
+                    scoring=scoring, pool=pool, norm_func=norm_func)
+                # FIX F8: keep the population if nothing has a docking score. See FIXES.md
+                if len(mols_with_fitness) == 0:
+                    logging.warning(f'No molecule with a docking score is available for '
+                                    f'population {population.n}. The population is kept as is.')
+                    continue
+
+            # OPTION --fitness_sharing: retain the original values for elitism and use a separate
+            # shared copy only for selection. This runs before fallback duplicates are added, so
+            # padding does not change the chemical niche sizes.
+            mols_with_original_fitness = np.array(mols_with_fitness, dtype=object, copy=True)
+            if fitness_sharing is not None:
+                mols_with_fitness, _ = dynamic_fitness.apply_fitness_sharing(
+                    mols_with_fitness, threshold=fitness_sharing, radius=3, nbits=2048)
+
+            if len(mols_with_fitness) < population_size:
+                diff = population_size - len(mols_with_fitness)
 
                 dupl_rand_mols_with_fitness = list(random_object.choice(mols_with_fitness, size=diff, replace=True))
 
@@ -964,20 +974,32 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
             new_chromosomes_mols = []
             best_score = None
             if elitism:
-                # reverse = True if scoring == 'gnina' else False
-                mols_with_fitness = np.array(
-                    sorted(mols_with_fitness, key=lambda x: x[1], reverse=True))
-                _mols_dock = [round(m.GetDoubleProp("_docking_score"), 3) for m in mols_with_fitness[:, 0]]
-                best_mol_candidate, best_mol_score = mols_with_fitness[0]
+                if fitness_sharing is None:
+                    # Preserve the existing order and selection exactly when the option is off.
+                    mols_with_fitness = np.array(
+                        sorted(mols_with_fitness, key=lambda x: x[1], reverse=True))
+                    best_mol_candidate, best_mol_score = mols_with_fitness[0]
+                    mols_with_fitness = mols_with_fitness[1:]
+                else:
+                    # The elite is defined by the unshared full fitness. It was nevertheless present
+                    # when niche sizes were calculated, and the same molecule is removed from the
+                    # shared candidate rows before the weighted draw.
+                    best_mol_candidate, best_mol_score = max(
+                        mols_with_original_fitness, key=lambda row: row[1])
+                    elite_idx = next(idx for idx, row in enumerate(mols_with_fitness)
+                                     if row[0] is best_mol_candidate)
+                    mols_with_fitness = np.delete(mols_with_fitness, elite_idx, axis=0)
+                _mols_dock = [round(m.GetDoubleProp("_docking_score"), 3)
+                              for m in mols_with_original_fitness[:, 0]]
                 logging.info(
                     f'Use elitism: save best fitted candidate: {best_mol_candidate.GetProp("_Name")} {best_mol_score} '
                     f'with docking score {round(best_mol_candidate.GetDoubleProp("_docking_score"), 3)} '
                     f'from {max(_mols_dock)} to {min(_mols_dock)} and '
-                    f'from {max(mols_with_fitness[:, 1])} to {min(mols_with_fitness[:, 1])}'
+                    f'from {max(mols_with_original_fitness[:, 1])} '
+                    f'to {min(mols_with_original_fitness[:, 1])}'
                 )
                 new_chromosomes_mols.append(best_mol_candidate)
 
-                mols_with_fitness = mols_with_fitness[1:]
                 # FIX F15: local counter instead of the parameter. See FIXES.md
                 n_mols_to_select -= 1
                 best_score = best_mol_score
@@ -1044,6 +1066,9 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                 logging.warning(f'No molecule with a docking score in population {population.n}. '
                                 f'No mutation can be accepted in this iteration.')
                 continue
+            if fitness_sharing is not None:
+                mols_with_fitness, _ = dynamic_fitness.apply_fitness_sharing(
+                    mols_with_fitness, threshold=fitness_sharing, radius=3, nbits=2048)
             if  round(sum(mols_with_fitness[:,1]), 3) == 1:
                 activation_scale_value = 100
             else:
