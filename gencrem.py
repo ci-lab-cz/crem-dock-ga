@@ -7,6 +7,7 @@ import os
 import sqlite3
 import tempfile
 import time
+from collections import Counter
 from functools import partial
 from itertools import chain
 from multiprocessing import get_context
@@ -25,6 +26,7 @@ import crossover
 import database
 import dynamic_fitness
 import get_atom_contribution
+import molecules
 import mutation
 from arg_types import cpu_type, filepath_type
 
@@ -1345,6 +1347,9 @@ class GeneticAlgorithm(object):
                 # self.pool.join()
                 # _POOL = None
 
+            self.__log_population_diversity()
+            self.__log_good_scaffold_diversity()
+
             # FIX F20: the pool of known molecules has to hold everything which is in DB before the
             # iterations start, otherwise a molecule can be generated again although it is stored
             # already. This is the place which is reached by all three ways into the loop: a new
@@ -1380,6 +1385,8 @@ class GeneticAlgorithm(object):
                 logging.info(f'Start Iteration {self.n_iteration} ')
                 self.create_next_generation(**kwargs)
                 logging.info(f'Iteration {self.n_iteration} has been completed in {round(time.time() - s, 1)} s')
+                self.__log_population_diversity()
+                self.__log_good_scaffold_diversity()
                 if self.__everything_is_dead():
                     n_dead = len(self.get_dead_end_smis())
                     logging.warning(f'The accessible chemical space is exhausted for these '
@@ -1417,6 +1424,76 @@ class GeneticAlgorithm(object):
                 self.pool.close()
                 self.pool.join()
                 # _POOL = None
+
+    def __log_population_diversity(self):
+        """Temporarily log active-population scaffold diversity for diversity experiments."""
+        scaffolds = [molecules.get_diversity_scaffold(mol)
+                     for population in self.current_replicas_populations
+                     for mol in population.chromosomes]
+        if not scaffolds:
+            logging.debug(f'Iteration {self.n_iteration} population diversity: empty population')
+            return
+
+        n_failed = sum(scaffold is None for scaffold in scaffolds)
+        valid_scaffolds = [scaffold for scaffold in scaffolds if scaffold is not None]
+        if not valid_scaffolds:
+            logging.debug(f'Iteration {self.n_iteration} population diversity: '
+                          f'{len(scaffolds)} molecules, every scaffold calculation failed')
+            return
+
+        counts = Counter(valid_scaffolds)
+        largest_scaffold, largest_count = max(counts.items(), key=lambda item: (item[1], item[0]))
+        largest_fraction = largest_count / len(valid_scaffolds)
+        logging.debug(
+            f'Iteration {self.n_iteration} population diversity: {len(scaffolds)} molecules, '
+            f'{len(counts)} scaffolds, biggest group {largest_count} ({largest_fraction:.3f}), '
+            f'biggest scaffold {largest_scaffold!r}, '
+            f'ringless {sum(key.startswith("__ringless__:") for key in valid_scaffolds)}, '
+            f'failed scaffold calculations {n_failed}')
+
+    def __log_good_scaffold_diversity(self):
+        """Temporarily log unique good scaffolds for the production scoring programs."""
+        thresholds = {'qvina': ('<=', -12.0), 'gnina': ('>=', 7.5)}
+        if self.dock_scoring not in thresholds:
+            return
+
+        operator, threshold = thresholds[self.dock_scoring]
+        conn = self.get_conn()
+        try:
+            n_docked = conn.execute(
+                'SELECT COUNT(*) FROM mols WHERE parent_id IS NOT NULL '
+                'AND docking_score IS NOT NULL').fetchone()[0]
+            good_rows = conn.execute(
+                f'SELECT smi, iteration FROM mols WHERE parent_id IS NOT NULL '
+                f'AND docking_score IS NOT NULL AND docking_score {operator} ?',
+                (threshold,)).fetchall()
+        finally:
+            conn.close()
+
+        scaffold_cache = getattr(self, '_diversity_scaffold_cache', {})
+        first_good_iteration = {}
+        n_failed = 0
+        for smi, iteration in good_rows:
+            if smi not in scaffold_cache:
+                scaffold_cache[smi] = molecules.get_diversity_scaffold(Chem.MolFromSmiles(smi))
+            scaffold = scaffold_cache[smi]
+            if scaffold is None:
+                n_failed += 1
+                continue
+            if iteration is not None:
+                previous = first_good_iteration.get(scaffold)
+                first_good_iteration[scaffold] = iteration if previous is None else min(previous, iteration)
+        self._diversity_scaffold_cache = scaffold_cache
+
+        n_scaffolds = len(first_good_iteration)
+        rate = 1000 * n_scaffolds / n_docked if n_docked else 0.0
+        n_new = sum(iteration == self.n_iteration for iteration in first_good_iteration.values())
+        logging.debug(
+            f'Iteration {self.n_iteration} good-scaffold diversity '
+            f'({self.dock_scoring} {operator} {threshold:g}): {n_scaffolds} unique scaffolds in '
+            f'{n_docked} docked generated molecules ({rate:.3f} per 1000), '
+            f'{n_new} scaffolds first reached the threshold this iteration, '
+            f'failed scaffold calculations {n_failed}')
 
     def __update_not_docked_mols(self, conn):
         # TODO save population and chromosome position? not randomly search but by coordinates in chromosome

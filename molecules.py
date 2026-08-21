@@ -13,6 +13,7 @@ from rdkit import DataStructs
 from rdkit import Chem
 from rdkit.Chem import AllChem
 from rdkit.Chem.EnumerateStereoisomers import StereoEnumerationOptions, EnumerateStereoisomers
+from rdkit.Chem.Scaffolds import MurckoScaffold
 from rdkit.Chem import rdFMCS
 
 from user_protected_atoms import get_atom_idxs_for_canon
@@ -230,3 +231,37 @@ def calc_tanimoto_similarity(child_mol, parent_mol, radius=2, nbits=2048):
     child_fp = AllChem.GetMorganFingerprintAsBitVect(Chem.RemoveHs(child_mol), radius, nBits=nbits, useChirality=True)
     parent_fp = AllChem.GetMorganFingerprintAsBitVect(Chem.RemoveHs(parent_mol), radius, nBits=nbits, useChirality=True)
     return round(DataStructs.TanimotoSimilarity(child_fp, parent_fp), 3)
+
+
+def get_murcko_scaffold(mol):
+    """Return the exact Bemis-Murcko scaffold as canonical SMILES.
+
+    Ringless molecules have the empty scaffold ``''``. ``None`` is reserved for molecules whose
+    scaffold could not be calculated, so logging can report rather than silently count failures.
+    """
+    if mol is None:
+        return None
+    try:
+        scaffold = MurckoScaffold.GetScaffoldForMol(Chem.RemoveHs(mol))
+        return Chem.MolToSmiles(scaffold, canonical=True)
+    except Exception as error:
+        logging.debug(f'Could not calculate a Bemis-Murcko scaffold: {error}')
+        return None
+
+
+def get_diversity_scaffold(mol):
+    """Return the scaffold key used by the temporary diversity statistics.
+
+    RDKit represents every ringless molecule by the same empty Murcko scaffold. For diversity
+    statistics, distinct ringless molecules must not form one artificial cluster, so their canonical
+    full-molecule SMILES is used as a tagged key instead.
+    """
+    scaffold = get_murcko_scaffold(mol)
+    if scaffold != '':
+        return scaffold
+    try:
+        smi = Chem.MolToSmiles(Chem.RemoveHs(mol), canonical=True, isomericSmiles=True)
+        return f'__ringless__:{smi}'
+    except Exception as error:
+        logging.debug(f'Could not calculate a diversity key for a ringless molecule: {error}')
+        return None
