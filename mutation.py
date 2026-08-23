@@ -69,8 +69,80 @@ def _fitness_weights(rows, scoring, n_mol_fitness_terms):
     return weights / weights.sum()
 
 
+def _diverse_replacement_weights(rows, scoring, n_mol_fitness_terms,
+                                 population_scaffold_counts=None):
+    """Return fitness weights penalized by historical and optional population representation."""
+    weights = _fitness_weights(rows, scoring, n_mol_fitness_terms)
+    denominators = []
+    for row in rows:
+        scaffold = row[3]
+        historical_count = row[4] or 1
+        population_count = (population_scaffold_counts or {}).get(scaffold, 0)
+        denominators.append(historical_count * (1 + population_count))
+    weights = weights / np.asarray(denominators, dtype=float)
+    return weights / weights.sum()
+
+
+def _select_diverse_replacement_rows(rows, populations, n_to_select, random_object, scoring,
+                                     n_mol_fitness_terms):
+    """Select diverse rows, then population-aware fallbacks, and finally copies if necessary."""
+    in_population = {mol.GetProp('__smi') for population in populations
+                     for mol in population.chromosomes}
+    population_scaffold_counts = collections.Counter()
+    for population in populations:
+        for mol in population.chromosomes:
+            scaffold = molecules.get_diversity_scaffold(mol)
+            if scaffold is not None:
+                population_scaffold_counts[scaffold] += 1
+
+    selected = []
+    selected_smis = set()
+    represented_scaffolds = set(population_scaffold_counts)
+    candidates = [row for row in rows
+                  if row[0] not in in_population and row[3] is not None
+                  and row[3] not in represented_scaffolds]
+
+    # First use different scaffolds which are absent from the population. Every molecule remains a
+    # candidate; after one wins, only the rest of its scaffold is removed from this stage.
+    while candidates and len(selected) < n_to_select:
+        weights = _diverse_replacement_weights(candidates, scoring, n_mol_fitness_terms)
+        idx = int(random_object.choice(len(candidates), p=weights))
+        row = candidates[idx]
+        selected.append(row)
+        selected_smis.add(row[0])
+        population_scaffold_counts[row[3]] += 1
+        candidates = [candidate for candidate in candidates if candidate[3] != row[3]]
+
+    # If unseen scaffolds are insufficient, allow represented scaffolds but penalize their current
+    # population occupancy as well as their historical DB count. Molecules are still not repeated.
+    candidates = [row for row in rows
+                  if row[0] not in in_population and row[0] not in selected_smis]
+    while candidates and len(selected) < n_to_select:
+        weights = _diverse_replacement_weights(
+            candidates, scoring, n_mol_fitness_terms, population_scaffold_counts)
+        idx = int(random_object.choice(len(candidates), p=weights))
+        row = candidates.pop(idx)
+        selected.append(row)
+        selected_smis.add(row[0])
+        if row[3] is not None:
+            population_scaffold_counts[row[3]] += 1
+
+    # At least one alive molecule is better than leaving a true dead end in the population. Only
+    # this final stage permits copies, with the same population-aware weights recalculated per draw.
+    while rows and len(selected) < n_to_select:
+        weights = _diverse_replacement_weights(
+            rows, scoring, n_mol_fitness_terms, population_scaffold_counts)
+        row = rows[int(random_object.choice(len(rows), p=weights))]
+        selected.append(row)
+        if row[3] is not None:
+            population_scaffold_counts[row[3]] += 1
+
+    return selected
+
+
 def mark_and_replace_dead_ends(conn, populations, failed_mutations, timeout_mutations, n_iteration,
-                               db_fname, random_object, scoring, n_mol_fitness_terms):
+                               db_fname, random_object, scoring, n_mol_fitness_terms,
+                               diverse_replacement=False):
     """
     Mark the molecules whose mutation produced nothing as dead ends and replace them in the
     populations. A dead end has no unknown replacement left, so it would waste its slot of the
@@ -95,6 +167,7 @@ def mark_and_replace_dead_ends(conn, populations, failed_mutations, timeout_muta
     :param random_object: numpy Generator
     :param scoring: docking program
     :param n_mol_fitness_terms: number of fitness terms of the run
+    :param diverse_replacement: prefer unseen and less represented scaffolds for replacement
     :return: number of molecules which were marked in this iteration
     """
     # a molecule is dead only if none of its positions produced something
@@ -121,24 +194,36 @@ def mark_and_replace_dead_ends(conn, populations, failed_mutations, timeout_muta
     positions = [position for smi in dead_smis for position in failed_positions[smi]]
     _replace_positions(conn=conn, populations=populations, positions=positions,
                        random_object=random_object, scoring=scoring,
-                       n_mol_fitness_terms=n_mol_fitness_terms, n_iteration=n_iteration)
+                       n_mol_fitness_terms=n_mol_fitness_terms, n_iteration=n_iteration,
+                       diverse_replacement=diverse_replacement)
     return len(dead_smis)
 
 
 def _replace_positions(conn, populations, positions, random_object, scoring, n_mol_fitness_terms,
-                       n_iteration):
+                       n_iteration, diverse_replacement=False):
     """
     Replace the given positions by molecules of the DB, drawn with a probability proportional to
     their fitness among the docked molecules which are not dead ends.
 
-    The candidates are read once per iteration, not once per position, and the whole draw is one
-    weighted sample without replacement, so every position gets its own molecule while the DB is
-    scanned only once. Measured cost of that scan: 1 ms for 1000 molecules in DB, 25 ms for 100 000,
-    130 ms for 500 000 - and only in an iteration which has a dead end at all.
+    The candidates are read once per iteration, not once per position. Ordinary replacement uses
+    one weighted sample without replacement. Diverse replacement draws sequentially so that it can
+    remove a selected unseen scaffold and update population-representation weights; copies are its
+    last fallback. The DB is still scanned only once per replacement event.
     """
     # get_alive_docked_mol_terms() already excludes the dead ends in SQL, and smi is unique in the
     # mols table, so no second query and no filtering in Python is needed
-    rows = database.get_alive_docked_mol_terms(conn)
+    if diverse_replacement:
+        database.ensure_diversity_scaffolds(conn)
+        rows = database.get_alive_docked_mol_diversity_terms(conn, scoring)
+        candidates = _select_diverse_replacement_rows(
+            rows=rows, populations=populations, n_to_select=len(positions),
+            random_object=random_object, scoring=scoring,
+            n_mol_fitness_terms=n_mol_fitness_terms)
+        n_to_draw = len(candidates)
+        drawn_candidates = candidates
+    else:
+        rows = database.get_alive_docked_mol_terms(conn)
+        drawn_candidates = None
     in_population = {mol.GetProp('__smi') for population in populations
                      for mol in population.chromosomes}
 
@@ -149,23 +234,26 @@ def _replace_positions(conn, populations, positions, random_object, scoring, n_m
     # 0.13 % at 90 % and 1.4 % at 99 % with one fitness term, and ~100 times less with two. When
     # every molecule is rejected it has to be used anyway, which an explicit filter would also have
     # to allow.
-    candidates = [row for row in rows if row[0] not in in_population]
-    if not candidates:
-        # everything which is alive is already in the population, so a copy is better than keeping a
-        # molecule which cannot generate anything
-        candidates = rows
+    if not diverse_replacement:
+        candidates = [row for row in rows if row[0] not in in_population]
+        if not candidates:
+            # everything which is alive is already in the population, so a copy is better than
+            # keeping a molecule which cannot generate anything
+            candidates = rows
     if not candidates:
         logging.warning(f'Iteration {n_iteration}: no molecule is left to replace the '
                         f'{len(positions)} dead ends of this iteration. They stay in the '
                         f'population.')
         return
 
-    n_to_draw = min(len(positions), len(candidates))
-    weights = _fitness_weights(candidates, scoring, n_mol_fitness_terms)
-    drawn = random_object.choice(len(candidates), size=n_to_draw, replace=False, p=weights)
+    if not diverse_replacement:
+        n_to_draw = min(len(positions), len(candidates))
+        weights = _fitness_weights(candidates, scoring, n_mol_fitness_terms)
+        drawn = random_object.choice(len(candidates), size=n_to_draw, replace=False, p=weights)
+        drawn_candidates = [candidates[int(candidate_idx)] for candidate_idx in drawn]
 
-    for (n_population, n_chromosome), candidate_idx in zip(positions, drawn):
-        smi = candidates[int(candidate_idx)][0]
+    for (n_population, n_chromosome), candidate in zip(positions, drawn_candidates):
+        smi = candidate[0]
         replacement = database.get_mols_from_db(conn=conn, id_list=[smi], id_term='smi')
         if not replacement:
             logging.warning(f'Iteration {n_iteration}: the replacement {smi} could not be read '
@@ -231,6 +319,7 @@ def mutate_replicas_populations(db_fname,
                                 min_tanimoto=None,
                                 max_tanimoto=None,
                                 batch_size=100,
+                                diverse_replacement=False,
                                 **kwargs):
     """
 
@@ -417,7 +506,8 @@ def mutate_replicas_populations(db_fname,
                 conn=conn, populations=new_replicas_population, failed_mutations=failed_mutations,
                 timeout_mutations=timeout_mutations, n_iteration=n_iteration, db_fname=db_fname,
                 random_object=random_object, scoring=scoring,
-                n_mol_fitness_terms=n_mol_fitness_terms)
+                n_mol_fitness_terms=n_mol_fitness_terms,
+                diverse_replacement=diverse_replacement)
             logging.info(f'Iteration {n_iteration}: {len(failed_mutations)} of '
                          f'{population_size} molecules generated nothing new, '
                          f'{n_marked} of them are new dead ends, '
@@ -425,8 +515,9 @@ def mutate_replicas_populations(db_fname,
         finally:
             conn.close()
 
-    cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'protected_user_canon_ids',
-            'protected_fragment', 'parent_original_id', 'tanimoto']
+    cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa',
+            'protected_user_canon_ids', 'protected_fragment', 'parent_original_id', 'tanimoto',
+            'scaffold']
     eadb.insert_db(db_fname=db_fname, data=prepared_data_to_db_list_new, cols=cols)
     logging.debug(f'fill new_replicas_population iteration finished:{n_iteration}')
 

@@ -79,7 +79,8 @@ python gencrem.py -h
 usage: gencrem.py [-h] [-i FILENAME] -o FILENAME [--hostfile FILENAME] [--log FILENAME] [--prefix STRING] [-c NCPU] [--seed SEED] [-d fragments.db] [-r RADIUS]
                   [--min_freq MIN_FREQ] [--replace_cycles] [--max_size MAX_SIZE] [--max_inc MAX_INC] [--min_inc MIN_INC] [--n_iteration N_ITERATION]
                   [--n_mols N_MOLS] [--population_size POPULATION_SIZE] [--population_replicas {1}] [--mutation_rate {1}] [--elitism] [--minimize_fitness]
-                  [--max_lifetime MAX_LIFETIME] [--mode {parallel,survival}] [--norm_func {softmax,piecewise}] [--stop_if_converged]
+                  [--fitness_sharing FITNESS_SHARING] [--diverse_replacement] [--max_lifetime MAX_LIFETIME]
+                  [--mode {parallel,survival}] [--norm_func {softmax,piecewise}] [--stop_if_converged]
                   [--convergence_rate CONVERGENCE_RATE] [--convergence_method {duplication,improvement}] [--no_duplicates] [--no_contrib] [--rmsd RMSD] [--mw MW]
                   [--allow_duplicates] [--rtb RTB] [--logp LOGP] [--tpsa TPSA] [--plif [PLIF ...]]
                   [--plif_map [scaled values for each PLIF similarity value: 0 contacts, 1 contact ... any Nth contacts ...]] [--no_tautomerization] [--no_redock]
@@ -142,6 +143,9 @@ Genetic parameters:
                         yet, so only 1 is accepted: every molecule is mutated. (default: 1)
   --elitism             Preserve the best-fitting molecule for the new replicas populations (default: False)
   --minimize_fitness    Minimize fitness. Default is to maximize. (default: False)
+  --diverse_replacement
+                        During dead-end replacement, prefer compounds from scaffolds absent from the population and down-weight candidates by historical and current
+                        scaffold representation. Lifetime resets remain seed-based. (default: False)
   --max_lifetime MAX_LIFETIME
                         To prevent population stagnation, restart a molecule to the initial molecule if it stays unchanged for 20 generations in a row. (default: 20)
   --mode {parallel,survival}
@@ -276,6 +280,7 @@ A molecule which generates no new molecule in an iteration has no unknown replac
 
 - **Nothing is deleted.** A dead end keeps its docking score, its pose and all its properties in the output DB, it still counts for `--n_mols`, and it is still reported as the best molecule of the run if it is the best. Only two things change: it is not mutated again, and it is not drawn into a population again.
 - **The replacement** is a molecule of the output DB, drawn with a probability proportional to its fitness (docking scores scaled with the same softmax the algorithm uses, combined with `mol_fitness` when `--plif` or `--rmsd` is used), among the docked molecules which are not dead ends and are not already in the population. Copies of the same molecule at several positions are replaced by different molecules.
+- **Diverse replacement** is enabled with `--diverse_replacement`. It first draws from scaffolds absent from the population. Every eligible compound remains selectable, with temporary weight `fitness / number of docked DB molecules of its scaffold`. Simultaneous replacements use different unseen scaffolds when possible. If unseen scaffolds are insufficient, represented scaffolds are permitted with an additional penalty for their current population occupancy; copies are used only after unique candidates are exhausted. The option does not change `mol_fitness`, dead-end state, or lifetime resets.
 - **The run stops** when every molecule of the population and every input molecule is a dead end: `the accessible chemical space is exhausted for these settings`.
 - **The log** reports how many molecules were marked in an iteration and how many are dead in total; the end of a run summarizes how many of the generated and of the input molecules are dead ends.
 
@@ -355,6 +360,7 @@ The `mols` table holds one row per molecule:
 | `protected_user_canon_ids`, `protected_fragment` | the atoms which were protected by the user |
 | `protected_contrib_canon_ids`, `mol_atom_contribution_map` | the atoms which were protected because of their contribution to the docking score, and the contribution of every atom |
 | `dead_end` | 1 when the molecule cannot generate anything new any more |
+| `scaffold` | exact diversity scaffold used by replacement selection; ringless molecules use tagged canonical whole-molecule SMILES |
 
 The best molecules of a run:
 ```

@@ -79,7 +79,7 @@ class GeneticAlgorithm(object):
                  ncpu=1, return_duplicates=False, max_lifetime=10, gen_mode='parallel',
                  norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplicate',
                  n_iter_converged=5, no_contrib=False, verbose=False, seed=None,
-                 max_n_mols=None, fitness_sharing=None):
+                 max_n_mols=None, fitness_sharing=None, diverse_replacement=False):
         """Instantiate the Genetic Algorithm.
         :type dock_program: gnina or vina
         :param  source_fname: SMILES or SDF with 3D coordinates
@@ -113,6 +113,7 @@ class GeneticAlgorithm(object):
             raise ValueError(f'fitness_sharing must be greater than 0 and at most 1: '
                              f'{fitness_sharing}')
         self.fitness_sharing = fitness_sharing
+        self.diverse_replacement = diverse_replacement
         self.gen_mode = gen_mode
         self.norm_func = norm_func
         self.elitism = elitism
@@ -716,7 +717,8 @@ class GeneticAlgorithm(object):
             # problem with pool and sqlite?
             conn = self.get_conn()
             cols = ['id', 'iteration', 'smi', 'parent_id', 'mw', 'rtb', 'logp', 'qed', 'tpsa',
-                    'protected_user_canon_ids', 'protected_fragment', 'parent_original_id', 'tanimoto']
+                    'protected_user_canon_ids', 'protected_fragment', 'parent_original_id',
+                    'tanimoto', 'scaffold']
             try:
                 prepared_data_to_db_list, uniq_smi_list, self.n_mol = database.check_insert_data_for_duplicates_in_db(
                     conn=conn, data=prepared_data_to_db_not_uniq_list, n_mol=self.n_mol,
@@ -989,6 +991,7 @@ class GeneticAlgorithm(object):
             plif_protein_fname=self.plif_protein_fname,
             min_tanimoto=self.min_tanimoto_filter,
             max_tanimoto=self.max_tanimoto_filter,
+            diverse_replacement=self.diverse_replacement,
             **kwargs)
         logging.debug(f'finish mutate new replicas_populations for Iteration {self.n_iteration} ')
 
@@ -1894,6 +1897,11 @@ def main():
                               '(e.g. 0.7). '
                               'The fingerprints use radius 3, 2048 bits and chirality. The value '
                               'must be greater than 0 and at most 1; mol_fitness is not changed.')
+    parser2.add_argument(
+        '--diverse_replacement', action='store_true', default=False,
+        help='For dead-end replacement, prefer molecules from scaffolds absent from the population '
+             'and down-weight candidates by historical and current scaffold representation. '
+             'Lifetime resets remain unchanged.')
     parser2.add_argument('--max_lifetime', default=20, type=int,
                          help='To prevent population stagnation restart molecule to the initial molecule '
                               'if molecule stays for 20 generations in a row.')
@@ -2030,7 +2038,8 @@ def main():
         supplied_args = tuple(arg for arg in supplied_args if arg in ['output', 'db',
                                                                       'hostfile', 'ncpu',
                                                                       'n_iteration', 'n_mols',
-                                                                      'config', 'fitness_sharing'])
+                                                                      'config', 'fitness_sharing',
+                                                                      'diverse_replacement'])
         for arg in supplied_args:
             # A newly introduced option is absent from output DBs created by an older version.
             args_dict.pop(arg, None)
@@ -2071,6 +2080,12 @@ def main():
     database.ensure_column_exists(args.output, 'mols', 'tanimoto', 'REAL')
     # FIX F22: molecules which cannot generate anything new any more. See FIXES.md
     database.ensure_column_exists(args.output, 'mols', 'dead_end', 'INTEGER DEFAULT 0')
+    database.ensure_column_exists(args.output, 'mols', 'scaffold', 'TEXT DEFAULT NULL')
+    if args.diverse_replacement:
+        with sqlite3.connect(args.output) as conn:
+            n_scaffolds_filled, n_scaffolds_failed = database.ensure_diversity_scaffolds(conn)
+        logging.info(f'Diverse replacement scaffold data: {n_scaffolds_filled} DB molecules '
+                     f'backfilled, {n_scaffolds_failed} failed')
 
     # FIX C5: a config with missing files is reported at startup. See FIXES.md
     if args.config is not None:
@@ -2126,6 +2141,7 @@ def main():
                          elitism=args.elitism,
                          mutation_rate=args.mutation_rate,
                          fitness_sharing=args.fitness_sharing,
+                         diverse_replacement=args.diverse_replacement,
                          crem_dbname=args.db,
                          maximise_fitness=not args.minimize_fitness,
                          population_size=args.population_size,

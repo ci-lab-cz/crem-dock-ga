@@ -20,8 +20,8 @@ from rdkit.Chem.Descriptors import MolWt
 from rdkit.Chem.rdMolDescriptors import CalcTPSA
 
 from auxiliary import calc_rtb
-from molecules import (get_isomers, get_rmsd, get_rmsd_for_protected_part,
-                       calc_tanimoto_similarity)
+from molecules import (get_diversity_scaffold, get_isomers, get_rmsd,
+                       get_rmsd_for_protected_part, calc_tanimoto_similarity)
 from scripts import plif
 from user_protected_atoms import get_canon_for_atom_idx, get_protected_canon_ids
 # import multiprocessing, logging; multiprocessing.log_to_stderr(logging.DEBUG)
@@ -66,6 +66,7 @@ def create_db(fname, args, args_to_save):
     cur.execute("ALTER TABLE mols ADD protected_contrib_ele TEXT DEFAULT NULL")
     cur.execute("ALTER TABLE mols ADD pdbqt_contribution TEXT DEFAULT NULL")
     cur.execute("ALTER TABLE mols ADD mol_atom_contribution_map TEXT DEFAULT NULL")
+    cur.execute("ALTER TABLE mols ADD scaffold TEXT DEFAULT NULL")
     conn.commit()
     conn.close()
 
@@ -109,6 +110,43 @@ def ensure_column_exists(db_fname, table, column_name, column_def):
             cur.execute(f"ALTER TABLE {table} ADD {column_name} {column_def}")
             conn.commit()
         cur.close()
+
+
+def ensure_diversity_scaffolds(conn):
+    """Ensure and backfill the diversity-scaffold key used by replacement selection.
+
+    Existing output databases predate the column. Backfilling is intentionally performed only when
+    diverse replacement is enabled; newly inserted molecules always store the value directly.
+
+    :param conn: connection to the output DB
+    :return: (number filled, number which could not be calculated)
+    """
+    cur = conn.cursor()
+    columns = {row[1] for row in cur.execute("PRAGMA table_info(mols)")}
+    if 'scaffold' not in columns:
+        cur.execute("ALTER TABLE mols ADD scaffold TEXT DEFAULT NULL")
+
+    # Empty Murcko scaffolds were used by an earlier draft. They must be converted too, otherwise
+    # every ringless molecule would incorrectly share one diversity key.
+    missing = list(cur.execute(
+        "SELECT smi FROM mols WHERE scaffold IS NULL OR scaffold = '' ORDER BY smi"))
+    updates = []
+    n_failed = 0
+    for (smi,) in missing:
+        scaffold = get_diversity_scaffold(Chem.MolFromSmiles(smi))
+        if scaffold is None:
+            n_failed += 1
+            continue
+        updates.append((scaffold, smi))
+    if updates:
+        cur.executemany("UPDATE mols SET scaffold = ? WHERE smi = ?", updates)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_mols_scaffold ON mols(scaffold)")
+    conn.commit()
+    cur.close()
+    if n_failed:
+        logging.warning(f'Diversity scaffold calculation failed for {n_failed} DB molecules; '
+                        f'they remain available only to fallback replacement')
+    return len(updates), n_failed
 
 def save_genetic_params(fname, param):
     conn = sqlite3.connect(fname)
@@ -221,8 +259,10 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                              mol_logp,
                              mol_qed,
                              mol_tpsa,
-                             1.0))
-        cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'tanimoto']
+                             1.0,
+                             get_diversity_scaffold(Chem.MolFromSmiles(smi))))
+        cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'tanimoto',
+                'scaffold']
     elif fname.lower().endswith('.sdf') or fname.lower().endswith('.mol'):
         make_docking = False
         for i, mol in enumerate(Chem.SDMolSupplier(fname, removeHs=False)):
@@ -232,6 +272,7 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                     name = '000-' + str(i).zfill(6)
                 mol.SetProp('_Name', name + '_0')
                 mol = Chem.AddHs(mol, addCoords=True)
+                scaffold = get_diversity_scaffold(mol)
                 protected_user_canon_ids, protected_fragment_smiles = None, None
                 if mol.HasProp('protected_user_ids'):
                     # rdkit numeration starts with 0 and sdf numeration starts with 1
@@ -251,9 +292,10 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                              # Chem.MolToMolBlock(mol), #source_mol_block
                              protected_user_canon_ids,
                              protected_fragment_smiles,
-                             1.0))
+                             1.0,
+                             scaffold))
         cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'source_mol_block',
-                'protected_user_canon_ids', 'protected_fragment', 'tanimoto']
+                'protected_user_canon_ids', 'protected_fragment', 'tanimoto', 'scaffold']
     else:
         raise ValueError('input file with fragments has unrecognizable extension. '
                          'Only SMI, SMILES and SDF are allowed.')
@@ -430,7 +472,7 @@ def prep_data_for_insert(parent_mol, mol, n, iteration, max_rtb, max_mw, max_log
             data.append((mol_id, iteration, Chem.MolToSmiles(Chem.RemoveHs(m), isomericSmiles=True),
                          parent_mol.GetProp('_Name'), mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa,
                          child_protected_canon_user_id, protected_fragment_smiles,
-                         parent_original_id, tanimoto_sim))
+                         parent_original_id, tanimoto_sim, get_diversity_scaffold(m)))
     return data
 
 
@@ -616,6 +658,29 @@ def get_alive_docked_mol_terms(conn):
     cur = conn.cursor()
     res = list(cur.execute("SELECT smi, docking_score, mol_fitness FROM mols "
                            "WHERE docking_score IS NOT NULL AND COALESCE(dead_end, 0) = 0"))
+    cur.close()
+    return res
+
+
+def get_alive_docked_mol_diversity_terms(conn, scoring):
+    """Return deterministic replacement candidates with their historical scaffold counts.
+
+    Counts include docked dead ends because they describe explored chemical history. Candidate rows
+    exclude dead ends. Each row is ``(smi, docking_score, mol_fitness, scaffold, count)``.
+    """
+    direction = 'DESC' if scoring == 'gnina' else 'ASC'
+    cur = conn.cursor()
+    res = list(cur.execute(
+        f"""SELECT m.smi, m.docking_score, m.mol_fitness, m.scaffold, counts.n
+            FROM mols AS m
+            LEFT JOIN (
+                SELECT scaffold, COUNT(*) AS n
+                FROM mols
+                WHERE docking_score IS NOT NULL AND scaffold IS NOT NULL
+                GROUP BY scaffold
+            ) AS counts ON counts.scaffold = m.scaffold
+            WHERE m.docking_score IS NOT NULL AND COALESCE(m.dead_end, 0) = 0
+            ORDER BY m.docking_score {direction}, m.smi ASC"""))
     cur.close()
     return res
 
