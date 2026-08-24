@@ -1937,8 +1937,9 @@ def main():
              'and down-weight candidates by historical and current scaffold representation. '
              'When every seed is dead, the same weighting is used for DB-backed lifetime restarts.')
     parser2.add_argument('--max_lifetime', default=20, type=int,
-                         help='To prevent population stagnation restart molecule to the initial molecule '
-                              'if molecule stays for 20 generations in a row.')
+                         help='To prevent population stagnation, count every iteration in which a '
+                              'molecule remains in the population without an accepted child. Once '
+                              'the counter has reached this value, restart it if it remains again.')
     parser2.add_argument('--mode', default='parallel', choices=['parallel', 'survival'],
                          help='GenCrem optimization mode')
     parser2.add_argument('--norm_func', default='softmax', choices=['softmax', 'piecewise'],

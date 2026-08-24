@@ -262,12 +262,13 @@ improvement - stop if for the last --n_iter_converged iterations no improvement 
 ```
 
 ### Maximum lifetime of a molecule
-A molecule which stays in a population without improving it is restarted to a randomly chosen input (seed) molecule:
+A molecule which stays in a population without an accepted child is restarted to a randomly chosen input (seed) molecule:
 ```
---max_lifetime 15 - restart a molecule after 15 iterations without an accepted mutation
+--max_lifetime 15 - let the counter reach 15; restart if the molecule stays again
 ```
-- The counter of a molecule is increased when its mutation was **rejected** by the acceptance criterion, and it is reset to 0 as soon as a mutation is accepted, i.e. when the molecule is replaced by its child.
-- A molecule which produced nothing at all is not restarted this way; it is handled as a dead end, see below.
+- In parallel mode, every retained population position is counted exactly once per iteration, including rejected, missing and undocked children or an iteration without a usable fitness pool.
+- An accepted child starts at 0. A counter which is already at `--max_lifetime` is restarted on the next iteration in which that molecule remains in the population.
+- A molecule which produced nothing at all is handled as a dead end first, see below.
 - A dead-end molecule is never used as the restart target.
 - If every input seed is a dead end, a lifetime-expired molecule is restarted through the same DB replacement procedure as a dead end, without marking the lifetime-expired molecule as dead. The fallback follows `--diverse_replacement`; if no eligible alternative exists, the molecule is retained and its lifetime continues to increase.
 

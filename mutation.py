@@ -972,7 +972,7 @@ def reset_mol_by_lifetime(random_object, initial_mols_list):
     return initial_mol
 
 def check_and_reset_mol_if_lifetime(mol, initial_mols_list, max_lifetime, random_object):
-    lifetime = mol.GetIntProp('__lifetime')
+    lifetime = mol.GetIntProp('__lifetime') if mol.HasProp('__lifetime') else 0
     smi = mol.GetProp('__smi')
     if lifetime >= max_lifetime:
         init_mol = reset_mol_by_lifetime(random_object=random_object,
@@ -1032,7 +1032,7 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
             return check_and_reset_mol_if_lifetime(
                 mol=mol, initial_mols_list=initial_mols_list, max_lifetime=max_lifetime,
                 random_object=random_object)
-        lifetime = mol.GetIntProp('__lifetime')
+        lifetime = mol.GetIntProp('__lifetime') if mol.HasProp('__lifetime') else 0
         if lifetime >= max_lifetime:
             lifetime_restart_positions.append(position)
         else:
@@ -1221,6 +1221,14 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
         # T *= T_pi
 
     else:
+        def age_retained_population(population, n_population, accepted_positions=()):
+            """Age each position which was not replaced by an accepted child exactly once."""
+            accepted_positions = set(accepted_positions)
+            for position, mol in enumerate(population.chromosomes):
+                if position not in accepted_positions:
+                    population.chromosomes[position] = reset_to_seed_or_defer(
+                        mol, (n_population, position))
+
         for n in range(len(current_replicas_populations)):
             population = current_replicas_populations[n]
             parents_smi_list, children_smi_list = [], []
@@ -1242,6 +1250,7 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
             if len(mols_with_fitness) == 0:
                 logging.warning(f'No molecule with a docking score in population {population.n}. '
                                 f'No mutation can be accepted in this iteration.')
+                age_retained_population(population, n)
                 continue
             if fitness_sharing is not None:
                 mols_with_fitness, _ = dynamic_fitness.apply_fitness_sharing(
@@ -1263,6 +1272,7 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                           f'scaled fitness: {activation_scale_value*_fitness}'
                           f' best fitted candidate: {_fitness[0]}, {_ds[0]}')
 
+            accepted_positions = set()
             for mutation_position, mutation_smi in population.mutation:
                 parent_mol = population.chromosomes[mutation_position]
                 parent_smi = parent_mol.GetProp('__smi')
@@ -1305,9 +1315,9 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                                                   f'random_value: {random_value} '
                                                   f'activation_value: {activation_func(activation_scale_value * diff)}')
                     current_replicas_populations[n].chromosomes[mutation_position] = mol_dict[mutation_smi]
-                else:
-                   mol = reset_to_seed_or_defer(parent_mol, (n, mutation_position))
-                   current_replicas_populations[n].chromosomes[mutation_position] = mol
+                    accepted_positions.add(mutation_position)
+
+            age_retained_population(population, n, accepted_positions)
 
     if lifetime_restart_positions:
         replaced_positions = _replace_positions(
