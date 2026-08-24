@@ -200,21 +200,30 @@ def mark_and_replace_dead_ends(conn, populations, failed_mutations, timeout_muta
 
 
 def _replace_positions(conn, populations, positions, random_object, scoring, n_mol_fitness_terms,
-                       n_iteration, diverse_replacement=False):
+                       n_iteration, diverse_replacement=False, replacement_reason='dead end'):
     """
     Replace the given positions by molecules of the DB, drawn with a probability proportional to
-    their fitness among the docked molecules which are not dead ends.
+    their fitness among the docked molecules which are not dead ends. This selection and assignment
+    step is also used for pre-mutation repair and lifetime restart; it never changes dead-end flags.
 
     The candidates are read once per iteration, not once per position. Ordinary replacement uses
-    one weighted sample without replacement. Diverse replacement draws sequentially so that it can
-    remove a selected unseen scaffold and update population-representation weights; copies are its
-    last fallback. The DB is still scanned only once per replacement event.
+    one weighted sample without replacement and then copies only if unique candidates are
+    insufficient. Diverse replacement draws sequentially so that it can remove a selected unseen
+    scaffold and update population-representation weights; copies are its last fallback. The DB is
+    still scanned only once per replacement event.
     """
     # get_alive_docked_mol_terms() already excludes the dead ends in SQL, and smi is unique in the
     # mols table, so no second query and no filtering in Python is needed
+    if not positions:
+        return set()
+
+    target_smis = {
+        populations[n_population].chromosomes[n_chromosome].GetProp('__smi')
+        for n_population, n_chromosome in positions}
     if diverse_replacement:
         database.ensure_diversity_scaffolds(conn)
-        rows = database.get_alive_docked_mol_diversity_terms(conn, scoring)
+        rows = [row for row in database.get_alive_docked_mol_diversity_terms(conn, scoring)
+                if row[0] not in target_smis]
         candidates = _select_diverse_replacement_rows(
             rows=rows, populations=populations, n_to_select=len(positions),
             random_object=random_object, scoring=scoring,
@@ -222,7 +231,10 @@ def _replace_positions(conn, populations, positions, random_object, scoring, n_m
         n_to_draw = len(candidates)
         drawn_candidates = candidates
     else:
-        rows = database.get_alive_docked_mol_terms(conn)
+        rows = sorted(
+            (row for row in database.get_alive_docked_mol_terms(conn)
+             if row[0] not in target_smis),
+            key=lambda row: (-row[1] if scoring == 'gnina' else row[1], row[0]))
         drawn_candidates = None
     in_population = {mol.GetProp('__smi') for population in populations
                      for mol in population.chromosomes}
@@ -241,10 +253,15 @@ def _replace_positions(conn, populations, positions, random_object, scoring, n_m
             # keeping a molecule which cannot generate anything
             candidates = rows
     if not candidates:
-        logging.warning(f'Iteration {n_iteration}: no molecule is left to replace the '
-                        f'{len(positions)} dead ends of this iteration. They stay in the '
-                        f'population.')
-        return
+        if replacement_reason == 'dead end':
+            logging.warning(f'Iteration {n_iteration}: no molecule is left to replace the '
+                            f'{len(positions)} dead ends of this iteration. They stay in the '
+                            f'population.')
+        else:
+            logging.warning(f'Iteration {n_iteration}: no molecule is left for '
+                            f'{replacement_reason} of {len(positions)} population positions. '
+                            f'The molecules stay in the population.')
+        return set()
 
     if not diverse_replacement:
         n_to_draw = min(len(positions), len(candidates))
@@ -252,24 +269,44 @@ def _replace_positions(conn, populations, positions, random_object, scoring, n_m
         drawn = random_object.choice(len(candidates), size=n_to_draw, replace=False, p=weights)
         drawn_candidates = [candidates[int(candidate_idx)] for candidate_idx in drawn]
 
+        # Use every eligible unique molecule before allowing copies. An alive copy is preferable to
+        # leaving a dead molecule in a population slot when the unique pool is too small.
+        n_remaining = len(positions) - len(drawn_candidates)
+        if n_remaining:
+            weights = _fitness_weights(rows, scoring, n_mol_fitness_terms)
+            drawn = random_object.choice(len(rows), size=n_remaining, replace=True, p=weights)
+            drawn_candidates.extend(rows[int(candidate_idx)] for candidate_idx in drawn)
+        n_to_draw = len(drawn_candidates)
+
+    replaced_positions = set()
     for (n_population, n_chromosome), candidate in zip(positions, drawn_candidates):
         smi = candidate[0]
         replacement = database.get_mols_from_db(conn=conn, id_list=[smi], id_term='smi')
         if not replacement:
-            logging.warning(f'Iteration {n_iteration}: the replacement {smi} could not be read '
-                            f'from DB. The dead end stays in the population.')
+            if replacement_reason == 'dead end':
+                logging.warning(f'Iteration {n_iteration}: the replacement {smi} could not be read '
+                                f'from DB. The dead end stays in the population.')
+            else:
+                logging.warning(f'Iteration {n_iteration}: {replacement_reason} candidate {smi} '
+                                f'could not be read from DB. The current molecule stays in the '
+                                f'population.')
             continue
         replacement = replacement[0]
         replacement.SetIntProp('__lifetime', 0)
-        logging.info(f'Iteration {n_iteration}: dead end '
-                     f'{populations[n_population].chromosomes[n_chromosome].GetProp("__smi")} '
-                     f'is replaced by {smi}')
+        old_smi = populations[n_population].chromosomes[n_chromosome].GetProp('__smi')
+        if replacement_reason == 'dead end':
+            logging.info(f'Iteration {n_iteration}: dead end {old_smi} is replaced by {smi}')
+        else:
+            logging.info(f'Iteration {n_iteration}: {replacement_reason} replaces {old_smi} '
+                         f'by {smi}')
         populations[n_population].chromosomes[n_chromosome] = replacement
+        replaced_positions.add((n_population, n_chromosome))
 
     if n_to_draw < len(positions):
         logging.warning(f'Iteration {n_iteration}: only {n_to_draw} of {len(positions)} dead ends '
                         f'could be replaced, there are not enough molecules in DB. The others stay '
                         f'in the population.')
+    return replaced_positions
 
 
 def _report_timeout_dead_ends(db_fname, n_iteration, populations, dead_smis, timeout_mutations,
@@ -342,11 +379,31 @@ def mutate_replicas_populations(db_fname,
     s = time.time()
     # FIX M6: WARNING -> DEBUG, written on every iteration. See FIXES.md
     logging.debug(f'Scoring: {scoring}')
+
+    # A dead end is normally replaced as soon as it is discovered. Reconcile once more before
+    # mutation for restored populations and for positions which previously had no usable candidate.
+    # Any position which still cannot be replaced is excluded from the mutation indexes below.
+    with sqlite3.connect(db_fname) as conn:
+        dead_smis = database.get_dead_end_smis(conn)
+        dead_positions = [
+            (n_population, n_chromosome)
+            for n_population, population in enumerate(replicas_populations)
+            for n_chromosome, mol in enumerate(population.chromosomes)
+            if mol.GetProp('__smi') in dead_smis]
+        if dead_positions:
+            _replace_positions(
+                conn=conn, populations=replicas_populations, positions=dead_positions,
+                random_object=random_object, scoring=scoring,
+                n_mol_fitness_terms=n_mol_fitness_terms, n_iteration=n_iteration,
+                diverse_replacement=diverse_replacement,
+                replacement_reason='pre-mutation dead-end replacement')
+
     new_replicas_populations = []
     for n, population in enumerate(replicas_populations):
         population.mutation = []
         population.idx_to_mutate, population.idx_to_crossover = __get_idxs_in_population_to_mutate_or_to_crossover_child(
-            population, population.n, random_object=random_object, mutation_rate=mutation_rate)
+            population, population.n, random_object=random_object, mutation_rate=mutation_rate,
+            dead_smis=dead_smis)
 
         # add extra prolif guided mutation for the best molecule
         # mols_with_fitness = dynamic_fitness.calculate_full_fitness(
@@ -915,7 +972,8 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                     max_lifetime=20, mode='parallel', random_object=None,
                     initial_mols_list=None, elitism=True,
                     return_duplicates=True, pool=None, norm_func='softmax',
-                    verbose=True, fitness_sharing=None):
+                    verbose=True, fitness_sharing=None, n_iteration=None,
+                    diverse_replacement=False):
     """
     rather accept good mutations than bad using acceptance criterion
 
@@ -937,17 +995,29 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
     logging.debug(f'Scoring: {scoring}')
 
     # FIX F22: a dead end must not be put into a population again - neither as the restart of a
-    # molecule which exceeded its lifetime nor by the selection of the survival mode. If every seed
-    # molecule is a dead end the list is kept as it is: the run is stopped by the exhaustion check
-    # of run() anyway, and an empty list would break the restart. See FIXES.md
+    # molecule which exceeded its lifetime nor by the selection of the survival mode. When every
+    # seed is dead, lifetime-expired positions are replaced from the alive DB pool below.
     dead_smis = database.get_dead_end_smis(conn)
     alive_initial_mols = [mol for mol in (initial_mols_list or [])
                           if mol.GetProp('__smi') not in dead_smis]
     if initial_mols_list and not alive_initial_mols:
-        logging.warning('Every seed molecule is a dead end, so a molecule which exceeds its '
-                        'lifetime cannot be restarted to a new one.')
-        alive_initial_mols = initial_mols_list
+        logging.warning('Every seed molecule is a dead end, so lifetime restarts use docked, '
+                        'non-dead molecules from DB.')
     initial_mols_list = alive_initial_mols
+    lifetime_restart_positions = []
+
+    def reset_to_seed_or_defer(mol, position):
+        """Apply the normal seed restart, or defer an all-seeds-dead restart for one DB draw."""
+        if initial_mols_list:
+            return check_and_reset_mol_if_lifetime(
+                mol=mol, initial_mols_list=initial_mols_list, max_lifetime=max_lifetime,
+                random_object=random_object)
+        lifetime = mol.GetIntProp('__lifetime')
+        if lifetime >= max_lifetime:
+            lifetime_restart_positions.append(position)
+        else:
+            mol.SetIntProp('__lifetime', lifetime + 1)
+        return mol
 
     if mode == 'survival':
         # T_pi = 0.97
@@ -1112,10 +1182,8 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
             selected_idxs = random_object.choice(range(len(mols_with_fitness)), size=n_mols_to_select,
                                              replace=False, p=probs)
             for m in mols_with_fitness[selected_idxs, 0]:
-                mol = check_and_reset_mol_if_lifetime(mol=m, initial_mols_list=initial_mols_list,
-                                                      max_lifetime=max_lifetime,
-                                                      random_object=random_object)
-
+                position = (n, len(new_chromosomes_mols))
+                mol = reset_to_seed_or_defer(m, position)
                 new_chromosomes_mols.append(mol)
 
             logging.debug(f'survival: selected mols: {[m.GetProp("_Name") for m in new_chromosomes_mols]} with scores: '
@@ -1215,9 +1283,22 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                                                   f'activation_value: {activation_func(activation_scale_value * diff)}')
                     current_replicas_populations[n].chromosomes[mutation_position] = mol_dict[mutation_smi]
                 else:
-                   mol = check_and_reset_mol_if_lifetime(mol=parent_mol, initial_mols_list=initial_mols_list,
-                                                         max_lifetime=max_lifetime, random_object=random_object)
+                   mol = reset_to_seed_or_defer(parent_mol, (n, mutation_position))
                    current_replicas_populations[n].chromosomes[mutation_position] = mol
+
+    if lifetime_restart_positions:
+        replaced_positions = _replace_positions(
+            conn=conn, populations=current_replicas_populations,
+            positions=lifetime_restart_positions, random_object=random_object, scoring=scoring,
+            n_mol_fitness_terms=n_mol_fitness_terms, n_iteration=n_iteration,
+            diverse_replacement=diverse_replacement, replacement_reason='lifetime restart')
+        for n_population, n_chromosome in set(lifetime_restart_positions) - replaced_positions:
+            mol = current_replicas_populations[n_population].chromosomes[n_chromosome]
+            lifetime = mol.GetIntProp('__lifetime')
+            mol.SetIntProp('__lifetime', lifetime + 1)
+            logging.warning(f'Iteration {n_iteration}: lifetime restart of '
+                            f'{mol.GetProp("__smi")} was skipped; its lifetime is now '
+                            f'{lifetime + 1}.')
 
     return current_replicas_populations
 

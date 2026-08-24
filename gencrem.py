@@ -1052,6 +1052,8 @@ class GeneticAlgorithm(object):
                                                                          mode=self.gen_mode,
                                                                          elitism=self.elitism,
                                                                          fitness_sharing=self.fitness_sharing,
+                                                                         diverse_replacement=self.diverse_replacement,
+                                                                         n_iteration=self.n_iteration,
                                                                          max_lifetime=self.max_lifetime,
                                                                          verbose=self.verbose,
                                                                          norm_func=self.norm_func,
@@ -1236,8 +1238,8 @@ class GeneticAlgorithm(object):
 
     def __everything_is_dead(self):
         """
-        FIX F22: True when every molecule of the populations and every seed molecule is a dead end,
-        i.e. nothing can generate a new molecule any more and the run cannot make progress.
+        FIX F22: True when every molecule of the populations and every seed molecule is a dead end
+        and no docked, non-dead DB molecule can repair the population, i.e. the run cannot progress.
         See FIXES.md
         """
         dead_smis = self.get_dead_end_smis()
@@ -1246,7 +1248,30 @@ class GeneticAlgorithm(object):
         population_smis = {mol.GetProp('__smi') for population in self.current_replicas_populations
                            for mol in population.chromosomes}
         seed_smis = {mol.GetProp('__smi') for mol in (self.initial_mols_list or [])}
-        return bool(population_smis) and population_smis <= dead_smis and seed_smis <= dead_smis
+        if not population_smis or not population_smis <= dead_smis or not seed_smis <= dead_smis:
+            return False
+
+        # A restored population can contain only dead molecules even though another docked, alive
+        # DB molecule can replace them before mutation. In that case the search is not exhausted.
+        conn = self.get_conn()
+        try:
+            return not database.get_alive_docked_mol_terms(conn)
+        finally:
+            conn.close()
+
+    def __stop_if_everything_is_dead(self, before_iteration=False):
+        """Log the exhausted-search reason and return True when no replacement can make progress."""
+        if not self.__everything_is_dead():
+            return False
+        n_dead = len(self.get_dead_end_smis())
+        timing = (f'before iteration {self.n_iteration}' if before_iteration
+                  else f'after {self.n_iteration} iterations')
+        logging.warning(f'The accessible chemical space is exhausted for these settings: every '
+                        f'molecule of the population and every seed molecule is a dead end, and no '
+                        f'docked non-dead replacement remains ({n_dead} molecules in total cannot '
+                        f'generate anything new). Best score: {self.get_best_dock_score()}. '
+                        f'Stop run {timing}')
+        return True
 
     def get_n_saved_mols(self):
         """Return the number of generated molecules stored in the output DB.
@@ -1388,6 +1413,8 @@ class GeneticAlgorithm(object):
                 iterations = itertools.count(self.n_iteration + 1)
 
             for self.n_iteration in iterations:
+                if self.__stop_if_everything_is_dead(before_iteration=True):
+                    break
                 # self.pool = get_pool(ncpu=self.ncpu)
                 s = time.time()
                 logging.info(f'Start Iteration {self.n_iteration} ')
@@ -1395,14 +1422,7 @@ class GeneticAlgorithm(object):
                 logging.info(f'Iteration {self.n_iteration} has been completed in {round(time.time() - s, 1)} s')
                 self.__log_population_diversity()
                 self.__log_good_scaffold_diversity()
-                if self.__everything_is_dead():
-                    n_dead = len(self.get_dead_end_smis())
-                    logging.warning(f'The accessible chemical space is exhausted for these '
-                                    f'settings: every molecule of the population and every seed '
-                                    f'molecule is a dead end ({n_dead} molecules in total cannot '
-                                    f'generate anything new). '
-                                    f'Best score: {self.get_best_dock_score()}. '
-                                    f'Stop run after {self.n_iteration} iterations')
+                if self.__stop_if_everything_is_dead():
                     break
 
                 if self.max_n_mols is not None and self.__stop_by_n_saved_mols():
