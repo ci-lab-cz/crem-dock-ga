@@ -196,10 +196,16 @@ def mark_and_replace_dead_ends(conn, populations, failed_mutations, timeout_muta
                               failed_positions=failed_positions)
 
     positions = [position for smi in dead_smis for position in failed_positions[smi]]
-    _replace_positions(conn=conn, populations=populations, positions=positions,
-                       random_object=random_object, scoring=scoring,
-                       n_mol_fitness_terms=n_mol_fitness_terms, n_iteration=n_iteration,
-                       diverse_replacement=diverse_replacement)
+    replaced_positions = _replace_positions(
+        conn=conn, populations=populations, positions=positions,
+        random_object=random_object, scoring=scoring,
+        n_mol_fitness_terms=n_mol_fitness_terms, n_iteration=n_iteration,
+        diverse_replacement=diverse_replacement)
+    for n_population, n_chromosome in replaced_positions:
+        population = populations[n_population]
+        positions_replaced = getattr(population, '_positions_replaced_after_mutation', set())
+        positions_replaced.add(n_chromosome)
+        population._positions_replaced_after_mutation = positions_replaced
     return len(dead_smis)
 
 
@@ -405,6 +411,7 @@ def mutate_replicas_populations(db_fname,
 
     new_replicas_populations = []
     for n, population in enumerate(replicas_populations):
+        population._positions_replaced_after_mutation = set()
         population.mutation = []
         population.idx_to_mutate, population.idx_to_crossover = __get_idxs_in_population_to_mutate_or_to_crossover_child(
             population, population.n, random_object=random_object, mutation_rate=mutation_rate,
@@ -1223,9 +1230,10 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
     else:
         def age_retained_population(population, n_population, accepted_positions=()):
             """Age each position which was not replaced by an accepted child exactly once."""
-            accepted_positions = set(accepted_positions)
+            positions_to_skip = (set(accepted_positions) | getattr(
+                population, '_positions_replaced_after_mutation', set()))
             for position, mol in enumerate(population.chromosomes):
-                if position not in accepted_positions:
+                if position not in positions_to_skip:
                     population.chromosomes[position] = reset_to_seed_or_defer(
                         mol, (n_population, position))
 
