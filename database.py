@@ -247,10 +247,16 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
     if fname.lower().endswith('.smi') or fname.lower().endswith('.smiles'):
         with open(fname) as f:
             for i, line in enumerate(f):
-                tmp = line.strip().split()
-                smi = Chem.CanonSmiles(tmp[0])
+                stripped = line.strip()
+                if not stripped or stripped.startswith('#'):
+                    continue
+                tmp = stripped.split()
+                mol = Chem.MolFromSmiles(tmp[0])
+                if mol is None:
+                    raise ValueError(f'Invalid SMILES at line {i + 1} of {fname}: {tmp[0]}')
+                smi = Chem.MolToSmiles(mol, canonical=True, isomericSmiles=True)
                 name = tmp[1] if len(tmp) > 1 else '000-' + str(i).zfill(6)
-                mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa = calc_properties(Chem.MolFromSmiles(smi))
+                mol_mw, mol_rtb, mol_logp, mol_qed, mol_tpsa = calc_properties(mol)
                 data.append((f'{prefix}-{name}' if prefix else name,
                              0,
                              smi,
@@ -260,7 +266,7 @@ def insert_starting_structures_to_db(fname, db_fname, prefix):
                              mol_qed,
                              mol_tpsa,
                              1.0,
-                             get_diversity_scaffold(Chem.MolFromSmiles(smi))))
+                             get_diversity_scaffold(mol)))
         cols = ['id', 'iteration', 'smi', 'mw', 'rtb', 'logp', 'qed', 'tpsa', 'tanimoto',
                 'scaffold']
     elif fname.lower().endswith('.sdf') or fname.lower().endswith('.mol'):
@@ -330,13 +336,17 @@ def update_db(conn, mol_ids=None, plif_ref=None, plif_protein_fname=None, ncpu=1
     :return:
     """
     cur = conn.cursor()
-    if not mol_ids:
+    if mol_ids is None:
         iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
         if plif_ref is not None:
             add_sql = " AND (rmsd IS NULL OR plif_sim IS NULL)"
         else:
             add_sql = " AND rmsd IS NULL"
         mol_ids = get_docked_mol_ids(conn, iteration, add_sql=add_sql)
+    if not mol_ids:
+        logging.debug('No molecule IDs were supplied for RMSD/PLIF update')
+        cur.close()
+        return
 
     mols = get_mols(conn, mol_ids)
     if len(mols) == 0:
@@ -852,7 +862,7 @@ def restore_populations_fromdb(conn, return_duplicates=True):
         mols = get_mols_from_db(conn=conn, id_list=smi_ids, id_term='smi')
         # to proceed with duplicates
         mols_smi_dict = {mol.GetProp('__smi'): mol for mol in mols}
-        chromosomes = [mols_smi_dict[smi] for smi in smi_ids if smi in
+        chromosomes = [Chem.Mol(mols_smi_dict[smi]) for smi in smi_ids if smi in
                        mols_smi_dict.keys()]
         population = Population(chromosomes, n=n_population)
         current_replicas_populations.append(population)
@@ -903,8 +913,9 @@ def log_last_iteration_to_db(conn, current_replicas_populations):
     cur = conn.cursor()
     for n, population in enumerate(current_replicas_populations):
         smi_list = ','.join([m.GetProp('__smi') for m in population.chromosomes])
-        cur.execute(
-            f"""INSERT OR REPLACE INTO zgenetic_iteration (population_id, population_set) VAlUES({population.n},'{smi_list}')""")
+        cur.execute("""INSERT OR REPLACE INTO zgenetic_iteration
+                       (population_id, population_set) VALUES (?, ?)""",
+                    (population.n, smi_list))
     conn.commit()
     cur.close()
 
@@ -924,9 +935,12 @@ def log_population_info_to_db(conn, current_replicas_populations, n_iteration):
         smi_join_list = ','.join(smi_list)
         n_uniq_smi = len(set(smi_list))
         cur.execute(
-            f"""INSERT OR REPLACE INTO zgenetic_log (iteration, population_id, population_set, population_smiset, population_n_uniqsmi, fitness)
-                            VAlUES({n_iteration},
-                        {population.n}, '{id_join_list}', '{smi_join_list}', '{n_uniq_smi}', {population.fitness})""")
+            """INSERT OR REPLACE INTO zgenetic_log
+               (iteration, population_id, population_set, population_smiset,
+                population_n_uniqsmi, fitness)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (n_iteration, population.n, id_join_list, smi_join_list, n_uniq_smi,
+             population.fitness))
     conn.commit()
     cur.close()
 

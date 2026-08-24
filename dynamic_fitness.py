@@ -10,9 +10,6 @@ import logging
 import sqlite3
 from collections import defaultdict
 
-import decimal #import Decimal, ROUND_FLOOR, getcontext
-decimal.getcontext().prec = 28
-
 def add_fitness_term(mol_fitness, n, value_scaled_new):
     return (mol_fitness**n * value_scaled_new)**(1 / (n + 1))
 
@@ -282,14 +279,18 @@ def get_plif_map(plif_contact_map_values, plif_list):
     if plif_contact_map_values is None:
         # plif_map = {round(i/max_plif, 3)-0.05: round(i/max_plif, 3) for i in range(max_plif)}
         return None
-    else:
-        max_plif = len(plif_list)
-        plif_map = {float(
-            decimal.Decimal(i / max_plif).quantize(decimal.Decimal('0.0'), rounding=decimal.ROUND_FLOOR)): scaled_value
-                    for i, scaled_value in enumerate(plif_contact_map_values, 0)}
-        # plif_map = {float(decimal.Decimal(i/max_plif).quantize(decimal.Decimal('0.0'), rounding=decimal.ROUND_FLOOR)): scaled_value for (i, scaled_value) in plif_contact_map_values.items()}
-        logging.debug(f'plif map: {plif_map}')  # FIX M6: setup detail, not a warning
-        return plif_map
+    if not plif_list:
+        raise ValueError('A non-empty PLIF interaction list is required for a PLIF map')
+    max_plif = len(plif_list)
+    if len(plif_contact_map_values) != max_plif + 1:
+        raise ValueError('The PLIF map must contain one value for every possible contact count: '
+                         f'expected {max_plif + 1}, got {len(plif_contact_map_values)}')
+    # Preserve every possible contact count. One-decimal flooring merged adjacent bins whenever
+    # more than ten interactions were requested.
+    plif_map = {i / max_plif: scaled_value
+                for i, scaled_value in enumerate(plif_contact_map_values)}
+    logging.debug(f'plif map: {plif_map}')  # FIX M6: setup detail, not a warning
+    return plif_map
 
 
 def get_sigmoid_param_dict(db_fname, terms, terms_maximize, terms_minimize,
@@ -385,9 +386,12 @@ def calc_and_save_mol_fitness(db_fname, sigmoid_param_dict,
     with sqlite3.connect(db_fname) as conn:
         cur = conn.cursor()
         # update fitness only for new docked molecules
-        if not molids:
+        if molids is None:
             iteration = list(cur.execute("SELECT max(iteration) FROM mols"))[0][0]
             molids = database.get_docked_mol_ids(conn, iteration)
+        if not molids:
+            logging.debug('No molecule IDs were supplied for molecular-fitness update')
+            return
 
         smi_list = list(chain.from_iterable(cur.execute(
                         f"SELECT smi FROM mols WHERE id IN ({','.join('?' * len(molids))}) AND mol_block IS NOT NULL AND mol_fitness IS NULL", molids)))

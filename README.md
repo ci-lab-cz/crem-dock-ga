@@ -78,7 +78,7 @@ python gencrem.py -h
 
 usage: gencrem.py [-h] [-i FILENAME] -o FILENAME [--hostfile FILENAME] [--log FILENAME] [--prefix STRING] [-c NCPU] [--seed SEED] [-d fragments.db] [-r RADIUS]
                   [--min_freq MIN_FREQ] [--replace_cycles] [--max_size MAX_SIZE] [--max_inc MAX_INC] [--min_inc MIN_INC] [--n_iteration N_ITERATION]
-                  [--n_mols N_MOLS] [--population_size POPULATION_SIZE] [--population_replicas {1}] [--mutation_rate {1}] [--elitism] [--minimize_fitness]
+                  [--n_mols N_MOLS] [--population_size POPULATION_SIZE] [--population_replicas {1}] [--mutation_rate {1}] [--elitism]
                   [--fitness_sharing FITNESS_SHARING] [--diverse_replacement] [--max_lifetime MAX_LIFETIME]
                   [--mode {parallel,survival}] [--norm_func {softmax,piecewise}] [--stop_if_converged]
                   [--convergence_rate CONVERGENCE_RATE] [--convergence_method {duplication,improvement}] [--no_duplicates] [--no_contrib] [--rmsd RMSD] [--mw MW]
@@ -142,10 +142,9 @@ Genetic parameters:
   --mutation_rate {1}   Rate of mutation operation. A value below 1 would pass the remaining molecules of a population to the crossover, which is not implemented
                         yet, so only 1 is accepted: every molecule is mutated. (default: 1)
   --elitism             Preserve the best-fitting molecule for the new replicas populations (default: False)
-  --minimize_fitness    Minimize fitness. Default is to maximize. (default: False)
   --diverse_replacement
                         During dead-end replacement, prefer compounds from scaffolds absent from the population and down-weight candidates by historical and current
-                        scaffold representation. Lifetime resets remain seed-based. (default: False)
+                        scaffold representation. If every seed is dead, the same weighting is used for DB-backed lifetime restarts. (default: False)
   --max_lifetime MAX_LIFETIME
                         To prevent population stagnation, restart a molecule to the initial molecule if it stays unchanged for 20 generations in a row. (default: 20)
   --mode {parallel,survival}

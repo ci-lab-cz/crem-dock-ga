@@ -77,7 +77,7 @@ class GeneticAlgorithm(object):
                  protonation=None, plif_list=None, protein_h=None, plif_sim_map=None,
                  min_tanimoto=0, max_tanimoto=None, prefix=None, dock_program='vina',
                  ncpu=1, return_duplicates=False, max_lifetime=10, gen_mode='parallel',
-                 norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplicate',
+                 norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplication',
                  n_iter_converged=5, no_contrib=False, verbose=False, seed=None,
                  max_n_mols=None, fitness_sharing=None, diverse_replacement=False):
         """Instantiate the Genetic Algorithm.
@@ -120,6 +120,8 @@ class GeneticAlgorithm(object):
 
         self.stop_if_converged = stop_if_converged
         self.convergence_rate = convergence_rate
+        if convergence_method not in ('duplication', 'improvement'):
+            raise ValueError(f'Unsupported convergence method: {convergence_method}')
         self.convergence_method = convergence_method
         self.n_iter_converged = n_iter_converged
         self.duplication_mol_rate_iter_count = 0
@@ -156,6 +158,7 @@ class GeneticAlgorithm(object):
 
         self.population_size = population_size
         # seed random_object number generator
+        self.seed = seed
         self.random_object = np.random.default_rng(seed=seed)
         self.current_replicas_populations = []
         self.n_iteration = None
@@ -246,7 +249,7 @@ class GeneticAlgorithm(object):
         self.terms = []
         if plif_list:
             self.terms.append('plif_sim')
-        if max_rmsd:
+        if max_rmsd is not None:
             self.terms.append('rmsd')
 
         self.cutoff_dict = {}
@@ -327,11 +330,9 @@ class GeneticAlgorithm(object):
             s = time.time()
             logging.debug(f'Iteration {self.n_iteration} start docking for {len(mols)} mols')
 
-            if len(mols) == 0:
-                return
-
-
-            ncpu_per_complex = min(min(max(self.ncpu // len(mols), 1), self.ncpu), 5)
+            # Even when docking itself is already complete, a restart must continue the pending
+            # RMSD/PLIF/fitness post-processing below.
+            ncpu_per_complex = min(min(max(self.ncpu // max(len(mols), 1), 1), self.ncpu), 5)
             # ncpu_per_complex = min(max(self.ncpu // len(mols), 1), self.ncpu)
             dock_in_parallel = max(self.ncpu // ncpu_per_complex, 1)
             dock_in_parallel = dock_in_parallel + 1 if dock_in_parallel > 1 else dock_in_parallel
@@ -339,7 +340,7 @@ class GeneticAlgorithm(object):
             logging.debug(f'calc dock param: ncpu_per_complex:{ncpu_per_complex} '
                           f'dock_in_parallel: {dock_in_parallel} ')
 
-            if not rescore_only:
+            if not rescore_only and mols:
                 # FIX C5: relative file names of the config are resolved before the temporary copy. See FIXES.md
                 config = database.resolve_config_paths(database.parse_config(self.config), self.config)
                 if self.dock_program == 'vina-gpu':
@@ -373,7 +374,7 @@ class GeneticAlgorithm(object):
                     logging.debug(f'Iteration {self.n_iteration} end docking for {n} mols '
                                   f'in {round(time.time() - s, 3)} s')
 
-            else:
+            elif mols:
                 if self.dock_program == 'gnina':
                     rescore_mol_dock_func = get_atom_contribution.rescore_gnina
                 elif self.dock_program == 'vina':
@@ -472,7 +473,7 @@ class GeneticAlgorithm(object):
                         value = database.get_terms(conn=conn,
                                                    smi_list=[molecule.GetProp('__smi')],
                                                    terms=['mol_fitness'])[0][0]
-                        if value:
+                        if value is not None:
                             molecule.SetDoubleProp('_mol_fitness', float(value))
                     if (not molecule.HasProp('_tanimoto') or update) and len(self.terms) > 0:
                         value = database.get_terms(conn=conn,
@@ -484,7 +485,7 @@ class GeneticAlgorithm(object):
                         value = database.get_terms(conn=conn,
                                                    smi_list=[molecule.GetProp('__smi')],
                                                    terms=['docking_score'])[0][0]
-                        if value:
+                        if value is not None:
                             molecule.SetDoubleProp('_docking_score', float(value))
                         # molecule.SetDoubleProp('_mol_fitness, self.fitness_chromosome_function(molecule, self._conn))
         finally:
@@ -588,10 +589,12 @@ class GeneticAlgorithm(object):
                                               population_size=self.population_size,
                                               random_object=self.random_object
                                               )
+                tmp_fname = None
                 try:
                     with tempfile.NamedTemporaryFile(suffix=input_suffix,
                                                      dir=os.path.dirname(self.out_dbname), mode='w',
                                                      encoding='utf-8', delete=False) as tmp:
+                        tmp_fname = tmp.name
                         # FIX F10: the dot was missing in '.smiles', such input was silently lost. See FIXES.md
                         if input_suffix in ['.smi', '.smiles']:
                             tmp.writelines([''.join(random_set)])
@@ -602,11 +605,12 @@ class GeneticAlgorithm(object):
                             writer.close()
 
                     make_docking = database.insert_random_starting_structures_to_db(conn=conn,
-                                                                                    fname=tmp.name,
+                                                                                    fname=tmp_fname,
                                                                                     out_dbname=self.out_dbname,
                                                                                     prefix='start')
                 finally:
-                    os.remove(tmp.name)
+                    if tmp_fname is not None and os.path.isfile(tmp_fname):
+                        os.remove(tmp_fname)
             else:
                 make_docking = database.insert_random_starting_structures_to_db(conn=conn,
                                                                                 fname=self.fname,
@@ -676,7 +680,18 @@ class GeneticAlgorithm(object):
                           f'return_n_mol: {return_n_mol} '
                           f'n_attempt: {n_attempt} '
                           f'{kwargs}')
-            for mut_res_list in map_func(partial(mutation.mp_mutate_mol,
+            selected_start_mols = np.array(start_mols)[idxs_to_mutate]
+            mutation_tasks = []
+            for task_idx, mol in enumerate(selected_start_mols):
+                mutation_seed = None
+                run_seed = getattr(self, 'seed', None)
+                if run_seed is not None:
+                    seed_sequence = np.random.SeedSequence(
+                        [int(run_seed), 0, int(n_attempt), int(task_idx)])
+                    mutation_seed = int(
+                        seed_sequence.generate_state(1, dtype=np.uint64)[0])
+                mutation_tasks.append((mol, mutation_seed))
+            for mut_res_list in map_func(partial(mutation._mp_mutate_mol_with_seed,
                                                  n_iteration=0,
                                                  batch_size=50,
                                                  tautomerization=tautomerization,
@@ -692,7 +707,7 @@ class GeneticAlgorithm(object):
                                                  min_tanimoto=self.min_tanimoto_filter,
                                                  max_tanimoto=self.max_tanimoto_filter,
                                                  **kwargs),
-                                         np.array(start_mols)[idxs_to_mutate]
+                                         mutation_tasks
                                          # [m.GetProp('__smi') for m in np.array(start_mols)[idxs_to_mutate]]
                                          ):
                 # set(different_values).intersection(smi_pool)
@@ -991,6 +1006,7 @@ class GeneticAlgorithm(object):
             plif_protein_fname=self.plif_protein_fname,
             min_tanimoto=self.min_tanimoto_filter,
             max_tanimoto=self.max_tanimoto_filter,
+            seed=getattr(self, 'seed', None),
             diverse_replacement=self.diverse_replacement,
             **kwargs)
         logging.debug(f'finish mutate new replicas_populations for Iteration {self.n_iteration} ')
@@ -1072,7 +1088,7 @@ class GeneticAlgorithm(object):
         if ignore_source_3d:
             logging.warning('Ignore source 3d structures')
             to_make_docking = True
-            with sqlite3.connect(self.out_dbname, **kwargs) as conn:
+            with sqlite3.connect(self.out_dbname) as conn:
                 conn.execute("""
                     UPDATE mols
                     SET source_mol_block = NULL
@@ -1570,7 +1586,7 @@ class GeneticAlgorithm(object):
         with sqlite3.connect(self.out_dbname) as conn:
             cur = conn.cursor()
             res = cur.execute(f"SELECT {op}(docking_score) FROM mols WHERE (mol_fitness is NULL) or (mol_fitness > 1e-08);").fetchall()[0]
-            if res and res[0]:
+            if res and res[0] is not None:
                 best_dock_score = float(res[0])
         return best_dock_score
 
@@ -1713,9 +1729,9 @@ def fitness_gene(terms, sigmoid_param_dict, terms_to_minimize,
         if value is None:
             return 1e-08
         if cutoff_dict and term_key in cutoff_dict.keys():
-            if term_key in terms_to_minimize and round(value, 1) > cutoff_dict[term_key]:
+            if term_key in terms_to_minimize and value > cutoff_dict[term_key]:
                 return 1e-08
-            if term_key in terms_to_maximize and round(value, 1) < cutoff_dict[term_key]:
+            if term_key in terms_to_maximize and value < cutoff_dict[term_key]:
                 return 1e-08
         if term_key == 'tanimoto':
             # Tanimoto is used only as a filter, not a fitness contributor
@@ -1908,8 +1924,6 @@ def main():
                          help='Conserve the best fitted molecule to the new replicas_populations')
     # parser.add_argument('--gene_len', type=int, default=20, required=False,
     #                     help='Mutation: maximum length of each gene')
-    parser2.add_argument('--minimize_fitness', action='store_true', default=False,
-                         help='To minimize fitness. Default: to maximise')
     parser2.add_argument('--fitness_sharing', default=None, type=fitness_sharing_type,
                          help='Opt-in diversity selection. Divide each temporary selection weight '
                               'by the number of unique candidates with whole-molecule Morgan-'
@@ -1921,7 +1935,7 @@ def main():
         '--diverse_replacement', action='store_true', default=False,
         help='For dead-end replacement, prefer molecules from scaffolds absent from the population '
              'and down-weight candidates by historical and current scaffold representation. '
-             'Lifetime resets remain unchanged.')
+             'When every seed is dead, the same weighting is used for DB-backed lifetime restarts.')
     parser2.add_argument('--max_lifetime', default=20, type=int,
                          help='To prevent population stagnation restart molecule to the initial molecule '
                               'if molecule stays for 20 generations in a row.')
@@ -2045,7 +2059,8 @@ def main():
     if args.config is not None:
         args.config = database.write_resolved_config(args.config)
 
-    if os.path.isfile(args.output):
+    new_output_db = not os.path.isfile(args.output)
+    if not new_output_db:
         logging.info('Output db is already existed')
         args_dict, tmpfiles = eadb.restore_setup_from_db(args.output)
         # this will ignore stored values of those args which were supplied via command line;
@@ -2092,20 +2107,20 @@ def main():
         logging.info(f'Start iteration from Iteration {iteration - 1} ')
 
     else:
-        database.create_db(args.output, args, args_to_save=['protein_h'])
-        database.add_genetic_columns(args.output)
-        # make_docking = database.insert_starting_structures_to_db(args.input_frags, args.output, args.prefix)
         iteration = None
 
-    database.ensure_column_exists(args.output, 'mols', 'tanimoto', 'REAL')
-    # FIX F22: molecules which cannot generate anything new any more. See FIXES.md
-    database.ensure_column_exists(args.output, 'mols', 'dead_end', 'INTEGER DEFAULT 0')
-    database.ensure_column_exists(args.output, 'mols', 'scaffold', 'TEXT DEFAULT NULL')
-    if args.diverse_replacement:
-        with sqlite3.connect(args.output) as conn:
-            n_scaffolds_filled, n_scaffolds_failed = database.ensure_diversity_scaffolds(conn)
-        logging.info(f'Diverse replacement scaffold data: {n_scaffolds_filled} DB molecules '
-                     f'backfilled, {n_scaffolds_failed} failed')
+    if args.population_size < 1:
+        raise ValueError(f'Population size should be a positive number: {args.population_size}')
+    if args.n_iter_converged < 1:
+        raise ValueError(f'n_iter_converged should be a positive number: {args.n_iter_converged}')
+    if not 0 <= args.convergence_rate <= 1:
+        raise ValueError(f'convergence_rate should be between 0 and 1: {args.convergence_rate}')
+    if args.config is None or not os.path.isfile(args.config):
+        raise FileNotFoundError(f'A docking configuration file is required: {args.config}')
+    if args.db is None or not os.path.isfile(args.db):
+        raise FileNotFoundError(f'A CReM fragment database is required: {args.db}')
+    if new_output_db and (args.input_frags is None or not os.path.isfile(args.input_frags)):
+        raise FileNotFoundError(f'Input molecules are required for a new run: {args.input_frags}')
 
     # FIX C5: a config with missing files is reported at startup. See FIXES.md
     if args.config is not None:
@@ -2117,6 +2132,15 @@ def main():
                 + '. Supply a valid config with --config.')
 
     # FIX F13: required exactly for --plif and for the atom contribution. See FIXES.md
+    if args.plif is not None and not args.plif:
+        raise ValueError('--plif requires at least one interaction')
+    if args.plif_map is not None:
+        if args.plif is None:
+            raise ValueError('--plif_map requires --plif')
+        if len(args.plif) + 1 != len(args.plif_map):
+            raise ValueError('The number of --plif_map values must equal the number of --plif '
+                             f'interactions plus one: expected {len(args.plif) + 1}, '
+                             f'got {len(args.plif_map)}')
     if args.plif is not None or not args.no_contrib:
         if args.protein_h is None or not os.path.isfile(args.protein_h):
             required_by = []
@@ -2127,9 +2151,20 @@ def main():
             raise FileNotFoundError(f'--protein_h is required for {" and ".join(required_by)}, '
                                     f'but the protein file is missing or was not supplied: '
                                     f'{args.protein_h}. Calculation was aborted.')
-    if args.plif is not None and args.plif_map is not None:
-        assert len(args.plif)+1 == len(args.plif_map), ('PLIF pattern was specified and specific plif scale map was provided but the number of scaled values '
-                                                          f'is less then number of possible plifs similarities values: {len(args.plif)+1}')
+
+    if new_output_db:
+        database.create_db(args.output, args, args_to_save=['protein_h'])
+        database.add_genetic_columns(args.output)
+
+    database.ensure_column_exists(args.output, 'mols', 'tanimoto', 'REAL')
+    # FIX F22: molecules which cannot generate anything new any more. See FIXES.md
+    database.ensure_column_exists(args.output, 'mols', 'dead_end', 'INTEGER DEFAULT 0')
+    database.ensure_column_exists(args.output, 'mols', 'scaffold', 'TEXT DEFAULT NULL')
+    if args.diverse_replacement:
+        with sqlite3.connect(args.output) as conn:
+            n_scaffolds_filled, n_scaffolds_failed = database.ensure_diversity_scaffolds(conn)
+        logging.info(f'Diverse replacement scaffold data: {n_scaffolds_filled} DB molecules '
+                     f'backfilled, {n_scaffolds_failed} failed')
 
     if args.hostfile is not None:
         from dask.distributed import Client
@@ -2163,7 +2198,7 @@ def main():
                          fitness_sharing=args.fitness_sharing,
                          diverse_replacement=args.diverse_replacement,
                          crem_dbname=args.db,
-                         maximise_fitness=not args.minimize_fitness,
+                         maximise_fitness=True,
                          population_size=args.population_size,
                          max_mw=args.mw, max_rmsd=args.rmsd, max_rtb=args.rtb,
                          max_logp=args.logp, max_tpsa=args.tpsa,

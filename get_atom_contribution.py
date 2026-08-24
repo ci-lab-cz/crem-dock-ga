@@ -703,7 +703,7 @@ def get_protected_contrib_mol_atom_ids(mol, atom_contrib_list, scoring, smi=None
     # 5%
     scoring_tresholds_heavy_atom = {'vina': 0.6,
                                     'qvina': 0.6,
-                                    'vina-gpu': None,
+                                    'vina-gpu': 0.6,
                                     'smina': 0.6,
                                     'gnina': 0.4}
 

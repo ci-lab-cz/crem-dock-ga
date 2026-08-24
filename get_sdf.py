@@ -3,6 +3,7 @@
 import argparse
 import os
 import sqlite3
+import sys
 
 
 def main():
@@ -34,12 +35,18 @@ def main():
     else:
         res = cur.execute(sql)
 
+    n_skipped = 0
     with open(args.output, 'wt')as f:
         for mol_block, docking_score in res:
+            if mol_block is None:
+                n_skipped += 1
+                continue
             f.write(mol_block)
             f.write('>  <docking_score>\n')
             f.write(f'{docking_score}\n\n')
             f.write('$$$$\n')
+    if n_skipped:
+        sys.stderr.write(f'Skipped {n_skipped} molecules without a docked pose\n')
 
 
 if __name__ == '__main__':

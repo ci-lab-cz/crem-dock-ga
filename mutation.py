@@ -1,3 +1,4 @@
+import ast
 import logging
 import random
 import os
@@ -84,16 +85,19 @@ def _diverse_replacement_weights(rows, scoring, n_mol_fitness_terms,
 
 
 def _select_diverse_replacement_rows(rows, populations, n_to_select, random_object, scoring,
-                                     n_mol_fitness_terms):
+                                     n_mol_fitness_terms, excluded_positions=()):
     """Select diverse rows, then population-aware fallbacks, and finally copies if necessary."""
-    in_population = {mol.GetProp('__smi') for population in populations
-                     for mol in population.chromosomes}
+    excluded_positions = set(excluded_positions)
+    active_population_mols = [
+        mol for n_population, population in enumerate(populations)
+        for n_chromosome, mol in enumerate(population.chromosomes)
+        if (n_population, n_chromosome) not in excluded_positions]
+    in_population = {mol.GetProp('__smi') for mol in active_population_mols}
     population_scaffold_counts = collections.Counter()
-    for population in populations:
-        for mol in population.chromosomes:
-            scaffold = molecules.get_diversity_scaffold(mol)
-            if scaffold is not None:
-                population_scaffold_counts[scaffold] += 1
+    for mol in active_population_mols:
+        scaffold = molecules.get_diversity_scaffold(mol)
+        if scaffold is not None:
+            population_scaffold_counts[scaffold] += 1
 
     selected = []
     selected_smis = set()
@@ -227,7 +231,7 @@ def _replace_positions(conn, populations, positions, random_object, scoring, n_m
         candidates = _select_diverse_replacement_rows(
             rows=rows, populations=populations, n_to_select=len(positions),
             random_object=random_object, scoring=scoring,
-            n_mol_fitness_terms=n_mol_fitness_terms)
+            n_mol_fitness_terms=n_mol_fitness_terms, excluded_positions=positions)
         n_to_draw = len(candidates)
         drawn_candidates = candidates
     else:
@@ -355,6 +359,7 @@ def mutate_replicas_populations(db_fname,
                                 scoring, norm_func, n_mol_fitness_terms, plif_protein_fname,
                                 min_tanimoto=None,
                                 max_tanimoto=None,
+                                seed=None,
                                 batch_size=100,
                                 diverse_replacement=False,
                                 **kwargs):
@@ -459,6 +464,7 @@ def mutate_replicas_populations(db_fname,
             db_fname=db_fname,
             min_tanimoto=min_tanimoto,
             max_tanimoto=max_tanimoto,
+            seed=seed,
             **kwargs)
         logging.debug(f'Failed crossover mutations: {crossover_failed_mutations}')
         if crossover_failed_mutations:
@@ -489,6 +495,7 @@ def mutate_replicas_populations(db_fname,
         batch_size=batch_size,
         min_tanimoto=min_tanimoto,
         max_tanimoto=max_tanimoto,
+        seed=seed,
         **kwargs)
 
     # if prolif-guided mutations
@@ -583,11 +590,17 @@ def mutate_replicas_populations(db_fname,
 # @kill_after(50.0, sentinel=None)
 def _mp_mutate_mol_with_smi_uniq_per_population(mol_tuple,
                                                smi_uniq_pool,
-                                                timeout, **kwargs):
+                                                timeout, run_seed=None, n_attempt=1, **kwargs):
     mol_to_mutate_withHs, n_population, n_chromosome, = mol_tuple
+    mutation_seed = None
+    if run_seed is not None:
+        seed_sequence = np.random.SeedSequence(
+            [int(run_seed), int(kwargs['n_iteration']), int(n_population),
+             int(n_chromosome), int(n_attempt)])
+        mutation_seed = int(seed_sequence.generate_state(1, dtype=np.uint64)[0])
     return mp_mutate_mol_with_smi_uniq_per_population(mol_to_mutate_withHs, n_population,
                                                       n_chromosome, smi_uniq_pool,
-                                                      timeout, **kwargs)
+                                                      timeout, mutation_seed=mutation_seed, **kwargs)
 
 def mp_mutate_mol_with_smi_uniq_per_population(mol_to_mutate_withHs, n_population, n_chromosome,
                                                smi_uniq_pool, timeout,
@@ -706,6 +719,13 @@ def mp_mutate_mol(mol_to_mutate_withHs, n_iteration, fragment_db,
             return return_res_list
 
     return return_res_list
+
+
+def _mp_mutate_mol_with_seed(task, **kwargs):
+    """Unpack one initial-population mutation task for ``Pool.map``."""
+    mol_to_mutate_withHs, mutation_seed = task
+    return mp_mutate_mol(mol_to_mutate_withHs=mol_to_mutate_withHs,
+                         mutation_seed=mutation_seed, **kwargs)
 
 
 
@@ -1154,7 +1174,10 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                     f'from {max(mols_with_original_fitness[:, 1])} '
                     f'to {min(mols_with_original_fitness[:, 1])}'
                 )
-                new_chromosomes_mols.append(best_mol_candidate)
+                # Every population position owns an independent mutable Mol. Padding may contain
+                # the same candidate row several times, and lifetime/property updates of one slot
+                # must not affect another slot.
+                new_chromosomes_mols.append(Chem.Mol(best_mol_candidate))
 
                 # FIX F15: local counter instead of the parameter. See FIXES.md
                 n_mols_to_select -= 1
@@ -1183,7 +1206,7 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                                              replace=False, p=probs)
             for m in mols_with_fitness[selected_idxs, 0]:
                 position = (n, len(new_chromosomes_mols))
-                mol = reset_to_seed_or_defer(m, position)
+                mol = reset_to_seed_or_defer(Chem.Mol(m), position)
                 new_chromosomes_mols.append(mol)
 
             logging.debug(f'survival: selected mols: {[m.GetProp("_Name") for m in new_chromosomes_mols]} with scores: '
@@ -1323,6 +1346,7 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                            # random_obj=None,
                            min_tanimoto=None,
                            max_tanimoto=None,
+                           seed=None,
                            **kwargs):
     """
 
@@ -1353,7 +1377,8 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
     n_population_n_chromosome_ind_list = [(i[1], i[2]) for i in mols_to_mutate_with_population_idx] #  (n_population, n_chromosome) = index for mol
     # logging.debug(f'init pool in {round(time.time()-s, 3)} s')
 
-    for mut_res in pool.imap_unordered(partial(_mp_mutate_mol_with_smi_uniq_per_population,
+    mutation_results = list(pool.imap_unordered(partial(
+                                              _mp_mutate_mol_with_smi_uniq_per_population,
     # for mut_res in map(partial(_mp_mutate_mol_with_smi_uniq_per_population,
                                               n_iteration=n_iteration,
                                               return_n_mol=1,
@@ -1371,9 +1396,14 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                                               timeout=timeout,
                                               min_tanimoto=min_tanimoto,
                                               max_tanimoto=max_tanimoto,
+                                              run_seed=seed,
+                                              n_attempt=n_attempt,
                                               # random_ob=random_obj,
                                               **kwargs),
-                                      mols_to_mutate_with_population_idx):
+                                      mols_to_mutate_with_population_idx))
+    # Worker completion order depends on cluster scheduling. Resolve duplicate candidates in stable
+    # population/position order so --seed controls which parent keeps a co-occurring molecule.
+    for mut_res in sorted(mutation_results, key=lambda item: (item[0], item[1])):
         # s1 = time.time()
         n_population, n_chromosome, eta_time, res = mut_res
         mols_to_mutate_with_population_idx[n_population_n_chromosome_ind_list.index((n_population, n_chromosome))][0].SetDoubleProp('__ETA_mut', eta_time)
@@ -1420,6 +1450,7 @@ def __mp_mutate_population(mols_to_mutate_with_population_idx,
                                           timeout=25, #random_obj=random_obj,
                                           min_tanimoto=min_tanimoto,
                                           max_tanimoto=max_tanimoto,
+                                          seed=seed,
                                           **kwargs)
         failed_mutations.extend(failed_new_mutations)
         timeout_mutations.update(new_timeout_mutations)
@@ -1523,6 +1554,7 @@ def __mutate_replicas_population(replicas_populations,
                                 random_obj=None,
                                  min_tanimoto=None,
                                  max_tanimoto=None,
+                                 seed=None,
                                  **kwargs):
     """
 
@@ -1584,6 +1616,7 @@ def __mutate_replicas_population(replicas_populations,
                                        # random_obj=random_obj,
                                        min_tanimoto=min_tanimoto,
                                        max_tanimoto=max_tanimoto,
+                                       seed=seed,
                                         **kwargs)
 
     for res in mut_res:
@@ -1657,6 +1690,7 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
                        ncores=1,#
                        protected_user_ids=set(),
                        smi_uniq_set=set(),
+                       mutation_seed=None,
                        tautomerization=False,
                        sample_func=None,
                        max_mw=None, max_rtb=None, max_logp=None, max_tpsa=None,
@@ -1679,7 +1713,10 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
     :return:
     """
     rng = random.Random()
-    rng.seed((os.getpid() << 16) ^ int(time.time() * 1000))
+    if mutation_seed is None:
+        rng.seed((os.getpid() << 16) ^ int(time.time() * 1000))
+    else:
+        rng.seed(mutation_seed)
     parent_smi = mol_to_mutate_withHs.GetProp('__smi')
 
     duplicate_smi_list = []
@@ -1719,7 +1756,11 @@ def __get_mutated_mols(mol_to_mutate_withHs, fragment_db,
 
     protected_contrib_ids = []
     if mol_to_mutate_withHs.HasProp('_protected_contrib_canon_ids'):
-        protected_contrib_canon_ids = eval(mol_to_mutate_withHs.GetProp('_protected_contrib_canon_ids'))
+        protected_contrib_canon_ids = ast.literal_eval(
+            mol_to_mutate_withHs.GetProp('_protected_contrib_canon_ids'))
+        if not isinstance(protected_contrib_canon_ids, (list, tuple, set)) or not all(
+                isinstance(idx, int) for idx in protected_contrib_canon_ids):
+            raise ValueError('_protected_contrib_canon_ids must contain only integer atom IDs')
         protected_contrib_ids = set(user_protected_atoms.get_atom_idxs_for_canon(
             mol=mol_to_mutate_withHs, canon_idxs=protected_contrib_canon_ids))
 
