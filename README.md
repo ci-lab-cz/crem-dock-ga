@@ -79,7 +79,8 @@ python gencrem.py -h
 usage: gencrem.py [-h] [-i FILENAME] -o FILENAME [--hostfile FILENAME] [--log FILENAME] [--prefix STRING] [-c NCPU] [--seed SEED] [-d fragments.db] [-r RADIUS]
                   [--min_freq MIN_FREQ] [--replace_cycles] [--max_size MAX_SIZE] [--max_inc MAX_INC] [--min_inc MIN_INC] [--n_iteration N_ITERATION]
                   [--n_mols N_MOLS] [--population_size POPULATION_SIZE] [--population_replicas {1}] [--mutation_rate {1}] [--elitism]
-                  [--fitness_sharing FITNESS_SHARING] [--diverse_replacement] [--max_lifetime MAX_LIFETIME]
+                  [--fitness_sharing FITNESS_SHARING] [--scaffold_quota SCAFFOLD_QUOTA]
+                  [--diverse_replacement] [--max_lifetime MAX_LIFETIME]
                   [--mode {parallel,survival}] [--norm_func {softmax,piecewise}] [--stop_if_converged]
                   [--convergence_rate CONVERGENCE_RATE] [--convergence_method {duplication,improvement}] [--no_duplicates] [--no_contrib] [--rmsd RMSD] [--mw MW]
                   [--allow_duplicates] [--rtb RTB] [--logp LOGP] [--tpsa TPSA] [--plif [PLIF ...]]
@@ -142,6 +143,9 @@ Genetic parameters:
   --mutation_rate {1}   Rate of mutation operation. A value below 1 would pass the remaining molecules of a population to the crossover, which is not implemented
                         yet, so only 1 is accepted: every molecule is mutated. (default: 1)
   --elitism             Preserve the best-fitting molecule for the new replicas populations (default: False)
+  --scaffold_quota SCAFFOLD_QUOTA
+                        In survival mode, probabilistically select at most this many molecules per diversity scaffold when possible. Missing positions are filled from
+                        less historically explored scaffolds in the docked DB. Parallel mode is not supported. (default: None)
   --diverse_replacement
                         During dead-end replacement, prefer compounds from scaffolds absent from the population and down-weight candidates by historical and current
                         scaffold representation. If every seed is dead, the same weighting is used for DB-backed lifetime restarts. (default: False)
@@ -282,6 +286,7 @@ A molecule which generates no new molecule in an iteration has no unknown replac
 - **Nothing is deleted.** A dead end keeps its docking score, its pose and all its properties in the output DB, it still counts for `--n_mols`, and it is still reported as the best molecule of the run if it is the best. Only two things change: it is not mutated again, and it is not drawn into a population again.
 - **The replacement** is a molecule of the output DB, drawn with a probability proportional to its fitness (docking scores scaled with the same softmax the algorithm uses, combined with `mol_fitness` when `--plif` or `--rmsd` is used), among the docked molecules which are not dead ends. Molecules absent from the population and unique simultaneous replacements are used first; copies are used only to fill otherwise unavoidable empty/dead slots.
 - **Diverse replacement** is enabled with `--diverse_replacement`. It first draws from scaffolds absent from the population. Every eligible compound remains selectable, with temporary weight `fitness / number of docked DB molecules of its scaffold`. Simultaneous replacements use different unseen scaffolds when possible. If unseen scaffolds are insufficient, represented scaffolds are permitted with an additional penalty for their current population occupancy; copies are used only after unique candidates are exhausted. The option does not change `mol_fitness` or dead-end state; when all seeds are dead it also controls the DB fallback for lifetime restarts.
+- **Population scaffold quota** is enabled with `--scaffold_quota N` and currently requires `--mode survival`. The elite counts toward the quota. Other parent/child survivors are drawn probabilistically by their temporary selection weights, with at most N members of one diversity scaffold when the pool permits it. Missing positions are injected from every alive, docked DB molecule: absent scaffolds are tried first with temporary weight `fitness / historical_scaffold_count`, followed by represented scaffolds below the quota with an additional `1 + population_scaffold_count` divisor. Dead ends count as explored history but are not selectable. If the DB cannot satisfy the quota, unique quota-violating molecules and finally copies preserve population size, and the violation is logged. The option does not change `mol_fitness` or retire a scaffold globally. DEBUG logs report survivor skips, each archive draw and its weights, archive injections, final scaffold counts, violations and copies.
 - **The run stops** when every molecule of the population and every input molecule is a dead end and no docked, non-dead DB replacement remains: `the accessible chemical space is exhausted for these settings`.
 - **The log** reports how many molecules were marked in an iteration and how many are dead in total; the end of a run summarizes how many of the generated and of the input molecules are dead ends.
 

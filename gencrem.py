@@ -79,7 +79,8 @@ class GeneticAlgorithm(object):
                  ncpu=1, return_duplicates=False, max_lifetime=10, gen_mode='parallel',
                  norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplication',
                  n_iter_converged=5, no_contrib=False, verbose=False, seed=None,
-                 max_n_mols=None, fitness_sharing=None, diverse_replacement=False):
+                 max_n_mols=None, fitness_sharing=None, diverse_replacement=False,
+                 scaffold_quota=None):
         """Instantiate the Genetic Algorithm.
         :type dock_program: gnina or vina
         :param  source_fname: SMILES or SDF with 3D coordinates
@@ -114,6 +115,11 @@ class GeneticAlgorithm(object):
                              f'{fitness_sharing}')
         self.fitness_sharing = fitness_sharing
         self.diverse_replacement = diverse_replacement
+        if scaffold_quota is not None and scaffold_quota < 1:
+            raise ValueError(f'scaffold_quota must be a positive integer: {scaffold_quota}')
+        if scaffold_quota is not None and gen_mode != 'survival':
+            raise ValueError('--scaffold_quota is currently supported only with --mode survival')
+        self.scaffold_quota = scaffold_quota
         self.gen_mode = gen_mode
         self.norm_func = norm_func
         self.elitism = elitism
@@ -920,6 +926,36 @@ class GeneticAlgorithm(object):
             #         range(n_required_mols - len(self.initial_data))]
             #     self.initial_data.extend(mols_to_duplicate)
 
+        if self.scaffold_quota is not None:
+            with sqlite3.connect(self.out_dbname) as conn:
+                database.ensure_diversity_scaffolds(conn)
+                archive_rows = database.get_alive_docked_mol_diversity_terms(
+                    conn, self.dock_scoring)
+                selected_rows, archive_stats = mutation._select_scaffold_quota_archive_rows(
+                    rows=archive_rows, selected_mols=[], n_to_select=n_required_mols,
+                    quota=self.scaffold_quota, random_object=self.random_object,
+                    scoring=self.dock_scoring, n_mol_fitness_terms=len(self.terms),
+                    n_iteration=0, reason='initial population')
+                selected_mols = database.get_mols_from_db(
+                    conn=conn, id_list=[row[0] for row in selected_rows], id_term='smi')
+            selected_by_smi = {mol.GetProp('__smi'): mol for mol in selected_mols}
+            quota_initial_data = [Chem.Mol(selected_by_smi[row[0]]) for row in selected_rows
+                                  if row[0] in selected_by_smi]
+            if len(quota_initial_data) == n_required_mols:
+                self.initial_data = quota_initial_data
+                counts = Counter(mutation._diversity_key_for_mol(mol)
+                                 for mol in self.initial_data)
+                logging.debug(
+                    f'Initial scaffold quota result: quota={self.scaffold_quota}, '
+                    f'{len(self.initial_data)} molecules, {len(counts)} unique scaffolds, '
+                    f'largest scaffold group={max(counts.values(), default=0)}, '
+                    f'quota_violations={archive_stats["violations"]}, '
+                    f'copies={archive_stats["copies"]}')
+            else:
+                logging.warning(
+                    f'Initial scaffold quota selection returned {len(quota_initial_data)} of '
+                    f'{n_required_mols} readable molecules; keep the existing initial population.')
+
         logging.debug(f'Finish initialization of starting molecules: '
                       f'Length: {len(self.initial_data)} '
                       f'Start molecules: {[i.GetProp("_Name") for i in self.initial_data]} '
@@ -1008,6 +1044,7 @@ class GeneticAlgorithm(object):
             max_tanimoto=self.max_tanimoto_filter,
             seed=getattr(self, 'seed', None),
             diverse_replacement=self.diverse_replacement,
+            scaffold_quota=self.scaffold_quota,
             **kwargs)
         logging.debug(f'finish mutate new replicas_populations for Iteration {self.n_iteration} ')
 
@@ -1069,6 +1106,7 @@ class GeneticAlgorithm(object):
                                                                          elitism=self.elitism,
                                                                          fitness_sharing=self.fitness_sharing,
                                                                          diverse_replacement=self.diverse_replacement,
+                                                                         scaffold_quota=self.scaffold_quota,
                                                                          n_iteration=self.n_iteration,
                                                                          max_lifetime=self.max_lifetime,
                                                                          verbose=self.verbose,
@@ -1932,6 +1970,12 @@ def main():
                               'The fingerprints use radius 3, 2048 bits and chirality. The value '
                               'must be greater than 0 and at most 1; mol_fitness is not changed.')
     parser2.add_argument(
+        '--scaffold_quota', default=None, type=int,
+        help='Opt-in survival-mode population diversity. Select at most this many molecules of '
+             'one diversity scaffold when possible, then fill missing positions from less '
+             'historically explored scaffolds in the docked DB. If the quota is infeasible, '
+             'population size is preserved with a logged fallback. Not supported in parallel mode.')
+    parser2.add_argument(
         '--diverse_replacement', action='store_true', default=False,
         help='For dead-end replacement, prefer molecules from scaffolds absent from the population '
              'and down-weight candidates by historical and current scaffold representation. '
@@ -2075,7 +2119,8 @@ def main():
                                                                       'hostfile', 'ncpu',
                                                                       'n_iteration', 'n_mols',
                                                                       'config', 'fitness_sharing',
-                                                                      'diverse_replacement'])
+                                                                      'diverse_replacement',
+                                                                      'scaffold_quota'])
         for arg in supplied_args:
             # A newly introduced option is absent from output DBs created by an older version.
             args_dict.pop(arg, None)
@@ -2112,6 +2157,10 @@ def main():
 
     if args.population_size < 1:
         raise ValueError(f'Population size should be a positive number: {args.population_size}')
+    if args.scaffold_quota is not None and args.scaffold_quota < 1:
+        raise ValueError(f'scaffold_quota must be a positive integer: {args.scaffold_quota}')
+    if args.scaffold_quota is not None and args.mode != 'survival':
+        raise ValueError('--scaffold_quota is currently supported only with --mode survival')
     if args.n_iter_converged < 1:
         raise ValueError(f'n_iter_converged should be a positive number: {args.n_iter_converged}')
     if not 0 <= args.convergence_rate <= 1:
@@ -2161,10 +2210,10 @@ def main():
     # FIX F22: molecules which cannot generate anything new any more. See FIXES.md
     database.ensure_column_exists(args.output, 'mols', 'dead_end', 'INTEGER DEFAULT 0')
     database.ensure_column_exists(args.output, 'mols', 'scaffold', 'TEXT DEFAULT NULL')
-    if args.diverse_replacement:
+    if args.diverse_replacement or args.scaffold_quota is not None:
         with sqlite3.connect(args.output) as conn:
             n_scaffolds_filled, n_scaffolds_failed = database.ensure_diversity_scaffolds(conn)
-        logging.info(f'Diverse replacement scaffold data: {n_scaffolds_filled} DB molecules '
+        logging.info(f'Diversity scaffold data: {n_scaffolds_filled} DB molecules '
                      f'backfilled, {n_scaffolds_failed} failed')
 
     if args.hostfile is not None:
@@ -2198,6 +2247,7 @@ def main():
                          mutation_rate=args.mutation_rate,
                          fitness_sharing=args.fitness_sharing,
                          diverse_replacement=args.diverse_replacement,
+                         scaffold_quota=args.scaffold_quota,
                          crem_dbname=args.db,
                          maximise_fitness=True,
                          population_size=args.population_size,
