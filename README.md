@@ -80,7 +80,8 @@ usage: gencrem.py [-h] [-i FILENAME] -o FILENAME [--hostfile FILENAME] [--log FI
                   [--min_freq MIN_FREQ] [--replace_cycles] [--max_size MAX_SIZE] [--max_inc MAX_INC] [--min_inc MIN_INC] [--n_iteration N_ITERATION]
                   [--n_mols N_MOLS] [--population_size POPULATION_SIZE] [--population_replicas {1}] [--mutation_rate {1}] [--elitism]
                   [--fitness_sharing FITNESS_SHARING] [--scaffold_quota SCAFFOLD_QUOTA]
-                  [--no_diverse_fill] [--max_lifetime MAX_LIFETIME]
+                  [--no_diverse_fill] [--population_source {survival,archive}]
+                  [--max_lifetime MAX_LIFETIME]
                   [--mode {parallel,survival}] [--norm_func {softmax,piecewise}] [--stop_if_converged]
                   [--convergence_rate CONVERGENCE_RATE] [--convergence_method {duplication,improvement}] [--no_duplicates] [--no_contrib] [--rmsd RMSD] [--mw MW]
                   [--allow_duplicates] [--rtb RTB] [--logp LOGP] [--tpsa TPSA] [--plif [PLIF ...]]
@@ -148,6 +149,9 @@ Genetic parameters:
                         less historically explored scaffolds in the docked DB. Parallel mode is not supported. (default: None)
   --no_diverse_fill     Disable default diverse DB archive filling. Unique DB molecules are still used before copies, but are selected by fitness alone without unseen-
                         scaffold priority or historical/current scaffold penalties. (default: True)
+  --population_source {survival,archive}
+                        Choose each survival-mode population from the current parent/child survival pool or from every alive, docked molecule in the output DB. Archive
+                        selection is opt-in and cannot be combined with parallel mode or fitness sharing. (default: survival)
   --max_lifetime MAX_LIFETIME
                         To prevent population stagnation, restart a molecule to the initial molecule if it stays unchanged for 20 generations in a row. (default: 20)
   --mode {parallel,survival}
@@ -274,6 +278,7 @@ A molecule which stays in a population without an accepted child is restarted to
 - A molecule which produced nothing at all is handled as a dead end first, see below.
 - A dead-end molecule is never used as the restart target.
 - If every input seed is a dead end, a lifetime-expired molecule is restarted through the same DB filling procedure as a dead end, without marking the lifetime-expired molecule as dead. The fallback follows the default diverse-fill policy (or ordinary fitness selection with `--no_diverse_fill`); if no eligible alternative exists, the molecule is retained and its lifetime continues to increase.
+- With `--population_source archive`, a molecule selected in consecutive populations keeps and advances its lifetime. A molecule returning from older DB history after being absent starts again at zero. If duplicate positions of one molecule have different lifetimes, the highest lifetime is carried first. The archive elite retains the normal survival elitism rule and is not aged.
 
 > [!NOTE]
 > In `--mode survival` the molecule preserved by `--elitism` is deliberately never restarted: the best molecule should be explored around as long as it produces new molecules. `--elitism` has an effect only in `--mode survival`.
@@ -298,6 +303,22 @@ A molecule which generates no new molecule in an iteration has no unknown replac
 - **Population scaffold quota** is enabled with `--scaffold_quota N` and currently requires `--mode survival`. The elite counts toward the quota. Other parent/child survivors are drawn probabilistically by their temporary selection weights, with at most N members of one diversity scaffold when the pool permits it. Missing positions use the same DB filling policy. If the DB cannot satisfy the quota, unique quota-violating molecules and finally copies preserve population size, and the violation is logged. With `--no_diverse_fill`, quota-compliant and then quota-violating DB candidates are weighted only by fitness. The option does not change `mol_fitness` or retire a scaffold globally. DEBUG logs report survivor skips, archive draws and weights, injections, final scaffold counts, violations and copies.
 - **The run stops** when every molecule of the population and every input molecule is a dead end and no docked, non-dead DB replacement remains: `the accessible chemical space is exhausted for these settings`.
 - **The log** reports how many molecules were marked in an iteration and how many are dead in total; the end of a run summarizes how many of the generated and of the input molecules are dead ends.
+
+### Full archive population selection
+
+`--population_source archive` is an opt-in alternative to ordinary parent/child survival selection and requires `--mode survival`. After each mutation and docking iteration, the complete next population is selected from every successfully docked DB molecule which is not marked as a dead end. Input seeds are eligible as long as they are docked and alive. The option cannot be combined with `--fitness_sharing`.
+
+With `--elitism`, the first position is the globally best eligible molecule by unshared full fitness; without `--elitism`, every position is selected probabilistically. Dead-end results remain available when reporting the best result of the run but can never be archive candidates or elites.
+
+Default archive selection is soft and scaffold-aware. Every unique candidate remains eligible at each draw with temporary weight:
+
+```text
+fitness / (historical_scaffold_count * (1 + new_population_scaffold_count))
+```
+
+Selecting one molecule increases its scaffold's population count and therefore reduces, but does not eliminate, the probability of selecting another molecule from that scaffold. A final positive numerical floor guarantees that every otherwise eligible candidate has nonzero probability. `--no_diverse_fill` instead uses ordinary fitness weights. `--scaffold_quota N` provides an optional hard cap; unique cap-violating candidates and then independent copies are used only when necessary to preserve population size. Candidate ordering is deterministic and all random draws use the run seed.
+
+Only selected molecules are reconstructed from the DB. A molecule present in the immediately preceding population carries its in-memory lifetime forward; a molecule reintroduced after absence starts at lifetime zero. DEBUG logs report archive eligibility, draw stages and probabilities, elite identity, carried and reintroduced molecules, copies, and final molecule/scaffold diversity.
 
 The marks belong to the fragment database they were made with, so they are removed automatically when a run is continued with another `-d/--db`. A molecule whose mutation ran out of time is marked as well, and because a timeout depends on the machine and not on the molecule, such molecules are listed separately in `<output DB>_timeout_mols.log` (iteration, id, SMILES, elapsed s, timeout s). If that file is long after a run on a busy machine, those marks can be removed:
 

@@ -86,7 +86,7 @@ class GeneticAlgorithm(object):
                  norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplication',
                  n_iter_converged=5, no_contrib=False, verbose=False, seed=None,
                  max_n_mols=None, fitness_sharing=None, diverse_fill=True,
-                 scaffold_quota=None):
+                 scaffold_quota=None, population_source='survival'):
         """Instantiate the Genetic Algorithm.
         :type dock_program: gnina or vina
         :param  source_fname: SMILES or SDF with 3D coordinates
@@ -102,6 +102,8 @@ class GeneticAlgorithm(object):
          (replace first random molecule in the new replicas_populations)
         :param maximise_fitness: bool
         :param population_size: int max number of molecules per replicas_populations
+        :param population_source: survival selects from current parents/children; archive selects
+         from every alive, docked DB molecule
         :param protonation: bool
         :param random seed: int. defaults to None
         """
@@ -126,6 +128,13 @@ class GeneticAlgorithm(object):
         if scaffold_quota is not None and gen_mode != 'survival':
             raise ValueError('--scaffold_quota is currently supported only with --mode survival')
         self.scaffold_quota = scaffold_quota
+        if population_source not in ('survival', 'archive'):
+            raise ValueError(f'Unsupported population_source: {population_source}')
+        if population_source == 'archive' and gen_mode != 'survival':
+            raise ValueError('--population_source archive is supported only with --mode survival')
+        if population_source == 'archive' and fitness_sharing is not None:
+            raise ValueError('--population_source archive cannot be combined with --fitness_sharing')
+        self.population_source = population_source
         self.gen_mode = gen_mode
         self.norm_func = norm_func
         self.elitism = elitism
@@ -1105,6 +1114,7 @@ class GeneticAlgorithm(object):
                                                                          fitness_sharing=self.fitness_sharing,
                                                                          diverse_fill=self.diverse_fill,
                                                                          scaffold_quota=self.scaffold_quota,
+                                                                         population_source=self.population_source,
                                                                          n_iteration=self.n_iteration,
                                                                          max_lifetime=self.max_lifetime,
                                                                          verbose=self.verbose,
@@ -1978,6 +1988,11 @@ def main():
         help='Disable default diverse DB archive filling. Unique DB molecules are still used before '
              'copies, but are selected by fitness alone without unseen-scaffold priority or '
              'historical/current scaffold penalties.')
+    parser2.add_argument(
+        '--population_source', choices=['survival', 'archive'], default='survival',
+        help='Choose each survival-mode population from the current parent/child survival pool or '
+             'from every alive, docked molecule in the output DB. Archive selection is opt-in and '
+             'cannot be combined with parallel mode or fitness sharing.')
     parser2.add_argument('--max_lifetime', default=20, type=int,
                          help='To prevent population stagnation, count every iteration in which a '
                               'molecule remains in the population without an accepted child. Once '
@@ -2118,7 +2133,8 @@ def main():
                                                                       'n_iteration', 'n_mols',
                                                                       'config', 'fitness_sharing',
                                                                       'diverse_fill',
-                                                                      'scaffold_quota'])
+                                                                      'scaffold_quota',
+                                                                      'population_source'])
         for arg in supplied_args:
             # A newly introduced option is absent from output DBs created by an older version.
             args_dict.pop(arg, None)
@@ -2159,6 +2175,10 @@ def main():
         raise ValueError(f'scaffold_quota must be a positive integer: {args.scaffold_quota}')
     if args.scaffold_quota is not None and args.mode != 'survival':
         raise ValueError('--scaffold_quota is currently supported only with --mode survival')
+    if args.population_source == 'archive' and args.mode != 'survival':
+        raise ValueError('--population_source archive is supported only with --mode survival')
+    if args.population_source == 'archive' and args.fitness_sharing is not None:
+        raise ValueError('--population_source archive cannot be combined with --fitness_sharing')
     if args.n_iter_converged < 1:
         raise ValueError(f'n_iter_converged should be a positive number: {args.n_iter_converged}')
     if not 0 <= args.convergence_rate <= 1:
@@ -2246,6 +2266,7 @@ def main():
                          fitness_sharing=args.fitness_sharing,
                          diverse_fill=args.diverse_fill,
                          scaffold_quota=args.scaffold_quota,
+                         population_source=args.population_source,
                          crem_dbname=args.db,
                          maximise_fitness=True,
                          population_size=args.population_size,
