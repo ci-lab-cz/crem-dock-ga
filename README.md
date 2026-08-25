@@ -278,6 +278,16 @@ A molecule which stays in a population without an accepted child is restarted to
 > [!NOTE]
 > In `--mode survival` the molecule preserved by `--elitism` is deliberately never restarted: the best molecule should be explored around as long as it produces new molecules. `--elitism` has an effect only in `--mode survival`.
 
+#### Identifying input seeds in the output DB
+
+Original molecules supplied as input seeds are already identified by a null `parent_id`; there is no separate seed column. Select them with:
+
+```sql
+SELECT * FROM mols WHERE parent_id IS NULL;
+```
+
+Do not use `iteration = 0` for this purpose, because molecules generated while constructing the initial population may also belong to iteration 0. 
+
 ### Dead-end molecules
 
 A molecule which generates no new molecule in an iteration has no unknown replacement left in the fragment database for these settings. It is marked as a dead end and replaced in the population, so that it does not occupy a slot in every following iteration. There is nothing to switch on, it is always active.
