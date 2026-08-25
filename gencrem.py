@@ -67,6 +67,12 @@ def _worker_init():
     # preload gnina/vina models etc. to amortise disk IO
 
 
+def _normalize_supplied_restart_args(supplied_args):
+    """Map CLI option names to the argparse destinations stored in the output DB."""
+    return tuple('diverse_fill' if arg == 'no_diverse_fill' else arg
+                 for arg in supplied_args)
+
+
 class GeneticAlgorithm(object):
     def __init__(self, source_fname, out_dbname, crem_dbname, fitness_population_function,
                  fitness_chromosome_function,
@@ -79,7 +85,7 @@ class GeneticAlgorithm(object):
                  ncpu=1, return_duplicates=False, max_lifetime=10, gen_mode='parallel',
                  norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplication',
                  n_iter_converged=5, no_contrib=False, verbose=False, seed=None,
-                 max_n_mols=None, fitness_sharing=None, diverse_replacement=False,
+                 max_n_mols=None, fitness_sharing=None, diverse_fill=True,
                  scaffold_quota=None):
         """Instantiate the Genetic Algorithm.
         :type dock_program: gnina or vina
@@ -114,7 +120,7 @@ class GeneticAlgorithm(object):
             raise ValueError(f'fitness_sharing must be greater than 0 and at most 1: '
                              f'{fitness_sharing}')
         self.fitness_sharing = fitness_sharing
-        self.diverse_replacement = diverse_replacement
+        self.diverse_fill = diverse_fill
         if scaffold_quota is not None and scaffold_quota < 1:
             raise ValueError(f'scaffold_quota must be a positive integer: {scaffold_quota}')
         if scaffold_quota is not None and gen_mode != 'survival':
@@ -893,47 +899,39 @@ class GeneticAlgorithm(object):
         if len(self.initial_data) < n_required_mols:
             logging.debug(f'Could not find enough init candidates. '
                           f'Missing {n_required_mols - len(self.initial_data)} candidates.'
-                          f'It will be filled by random candidates from db.')
+                          f'It will be filled from the DB archive.')
 
-            # smi_list = list(itertools.chain.from_iterable(self.get_topN_best_dock_smi(N=n_required_mols - len(self.initial_data))))
             with sqlite3.connect(self.out_dbname) as conn:
-                smi_list = database.get_docked_mol_ids(conn=conn, iteration=0)
-                mols_from_db = database.get_mols_from_db(conn=conn, id_list=smi_list, id_term='id')
-                # FIX F22: a dead end must not be drawn into a population. See FIXES.md
-                dead_smis = database.get_dead_end_smis(conn)
-            mols_from_db = [mol for mol in mols_from_db if mol.GetProp('__smi') not in dead_smis]
-
-            N = len(self.initial_data)
-            k = max(0, n_required_mols - N)
-
-            # FIX F4: indexes over mols_from_db, list kept, molecules copied. See FIXES.md
-            self.initial_data = list(self.initial_data)
-            if not mols_from_db:
+                database.ensure_diversity_scaffolds(conn)
+                archive_rows = database.get_alive_docked_mol_diversity_terms(
+                    conn, self.dock_scoring)
+                selected_rows, _ = mutation._select_population_archive_rows(
+                    rows=archive_rows, selected_mols=self.initial_data,
+                    n_to_select=n_required_mols - len(self.initial_data),
+                    quota=self.scaffold_quota, diverse_fill=self.diverse_fill,
+                    random_object=self.random_object, scoring=self.dock_scoring,
+                    n_mol_fitness_terms=len(self.terms), n_iteration=0,
+                    reason='initial population deficit')
+                selected_mols = database.get_mols_from_db(
+                    conn=conn, id_list=[row[0] for row in selected_rows], id_term='smi')
+            selected_by_smi = {mol.GetProp('__smi'): mol for mol in selected_mols}
+            additions = [Chem.Mol(selected_by_smi[row[0]]) for row in selected_rows
+                         if row[0] in selected_by_smi]
+            self.initial_data = list(self.initial_data) + additions
+            if len(self.initial_data) < n_required_mols:
                 logging.warning('No docked molecule could be read from DB to fill the initial '
-                                f'population. It stays smaller than requested: {N} < {n_required_mols}')
-            else:
-                # With replacement (duplicates allowed)
-                idxs_to_duplicate = self.random_object.integers(0, len(mols_from_db), size=k, dtype=np.intp)
-                self.initial_data.extend([Chem.Mol(mols_from_db[i]) for i in idxs_to_duplicate])
-
-
-            # logging.debug(f'Select init mols from db: {[i.GetProp("_docking_score") for i in mols_to_add]}')
-            # self.initial_data.extend(mols_to_add)
-            # if len(self.initial_data) < n_required_mols:
-            #     mols_to_duplicate = [
-            #         Chem.Mol(self.initial_data[self.random_object.integers(0, max((len(self.initial_data) - 1, 1)))])
-            #         for _ in
-            #         range(n_required_mols - len(self.initial_data))]
-            #     self.initial_data.extend(mols_to_duplicate)
+                                f'population. It stays smaller than requested: '
+                                f'{len(self.initial_data)} < {n_required_mols}')
 
         if self.scaffold_quota is not None:
             with sqlite3.connect(self.out_dbname) as conn:
                 database.ensure_diversity_scaffolds(conn)
                 archive_rows = database.get_alive_docked_mol_diversity_terms(
                     conn, self.dock_scoring)
-                selected_rows, archive_stats = mutation._select_scaffold_quota_archive_rows(
+                selected_rows, archive_stats = mutation._select_population_archive_rows(
                     rows=archive_rows, selected_mols=[], n_to_select=n_required_mols,
-                    quota=self.scaffold_quota, random_object=self.random_object,
+                    quota=self.scaffold_quota, diverse_fill=self.diverse_fill,
+                    random_object=self.random_object,
                     scoring=self.dock_scoring, n_mol_fitness_terms=len(self.terms),
                     n_iteration=0, reason='initial population')
                 selected_mols = database.get_mols_from_db(
@@ -1043,7 +1041,7 @@ class GeneticAlgorithm(object):
             min_tanimoto=self.min_tanimoto_filter,
             max_tanimoto=self.max_tanimoto_filter,
             seed=getattr(self, 'seed', None),
-            diverse_replacement=self.diverse_replacement,
+            diverse_fill=self.diverse_fill,
             scaffold_quota=self.scaffold_quota,
             **kwargs)
         logging.debug(f'finish mutate new replicas_populations for Iteration {self.n_iteration} ')
@@ -1105,7 +1103,7 @@ class GeneticAlgorithm(object):
                                                                          mode=self.gen_mode,
                                                                          elitism=self.elitism,
                                                                          fitness_sharing=self.fitness_sharing,
-                                                                         diverse_replacement=self.diverse_replacement,
+                                                                         diverse_fill=self.diverse_fill,
                                                                          scaffold_quota=self.scaffold_quota,
                                                                          n_iteration=self.n_iteration,
                                                                          max_lifetime=self.max_lifetime,
@@ -1976,10 +1974,10 @@ def main():
              'historically explored scaffolds in the docked DB. If the quota is infeasible, '
              'population size is preserved with a logged fallback. Not supported in parallel mode.')
     parser2.add_argument(
-        '--diverse_replacement', action='store_true', default=False,
-        help='For dead-end replacement, prefer molecules from scaffolds absent from the population '
-             'and down-weight candidates by historical and current scaffold representation. '
-             'When every seed is dead, the same weighting is used for DB-backed lifetime restarts.')
+        '--no_diverse_fill', dest='diverse_fill', action='store_false', default=True,
+        help='Disable default diverse DB archive filling. Unique DB molecules are still used before '
+             'copies, but are selected by fitness alone without unseen-scaffold priority or '
+             'historical/current scaffold penalties.')
     parser2.add_argument('--max_lifetime', default=20, type=int,
                          help='To prevent population stagnation, count every iteration in which a '
                               'molecule remains in the population without an accepted child. Once '
@@ -2110,7 +2108,7 @@ def main():
         args_dict, tmpfiles = eadb.restore_setup_from_db(args.output)
         # this will ignore stored values of those args which were supplied via command line;
         # allowed command line args have precedence over stored ones, others will be ignored
-        supplied_args = get_supplied_args(parser)
+        supplied_args = _normalize_supplied_restart_args(get_supplied_args(parser))
         # FIX F22: the dead end marks are only valid for the fragment DB they were made with
         stored_fragment_db = args_dict.get('db')
         # allow update of only given arguments
@@ -2119,7 +2117,7 @@ def main():
                                                                       'hostfile', 'ncpu',
                                                                       'n_iteration', 'n_mols',
                                                                       'config', 'fitness_sharing',
-                                                                      'diverse_replacement',
+                                                                      'diverse_fill',
                                                                       'scaffold_quota'])
         for arg in supplied_args:
             # A newly introduced option is absent from output DBs created by an older version.
@@ -2210,7 +2208,7 @@ def main():
     # FIX F22: molecules which cannot generate anything new any more. See FIXES.md
     database.ensure_column_exists(args.output, 'mols', 'dead_end', 'INTEGER DEFAULT 0')
     database.ensure_column_exists(args.output, 'mols', 'scaffold', 'TEXT DEFAULT NULL')
-    if args.diverse_replacement or args.scaffold_quota is not None:
+    if args.diverse_fill or args.scaffold_quota is not None:
         with sqlite3.connect(args.output) as conn:
             n_scaffolds_filled, n_scaffolds_failed = database.ensure_diversity_scaffolds(conn)
         logging.info(f'Diversity scaffold data: {n_scaffolds_filled} DB molecules '
@@ -2246,7 +2244,7 @@ def main():
                          elitism=args.elitism,
                          mutation_rate=args.mutation_rate,
                          fitness_sharing=args.fitness_sharing,
-                         diverse_replacement=args.diverse_replacement,
+                         diverse_fill=args.diverse_fill,
                          scaffold_quota=args.scaffold_quota,
                          crem_dbname=args.db,
                          maximise_fitness=True,

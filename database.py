@@ -113,10 +113,11 @@ def ensure_column_exists(db_fname, table, column_name, column_def):
 
 
 def ensure_diversity_scaffolds(conn):
-    """Ensure and backfill the diversity-scaffold key used by replacement selection.
+    """Ensure and backfill the diversity-scaffold key used by DB population filling.
 
     Existing output databases predate the column. Backfilling is intentionally performed only when
-    diverse replacement is enabled; newly inserted molecules always store the value directly.
+    scaffold-aware selection or archive filling needs it; newly inserted molecules always store the
+    value directly.
 
     :param conn: connection to the output DB
     :return: (number filled, number which could not be calculated)
@@ -145,7 +146,7 @@ def ensure_diversity_scaffolds(conn):
     cur.close()
     if n_failed:
         logging.warning(f'Diversity scaffold calculation failed for {n_failed} DB molecules; '
-                        f'they remain available only to fallback replacement')
+                        f'they remain available only to fallback filling')
     return len(updates), n_failed
 
 def save_genetic_params(fname, param):
