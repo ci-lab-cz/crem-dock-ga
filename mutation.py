@@ -267,7 +267,16 @@ def _select_population_archive_rows(rows, selected_mols, n_to_select, random_obj
 
     n_copies = 0
     while rows and len(selected) < n_to_select:
-        _, row, scaffold = draw(rows, 'duplicate_fallback')
+        # Prefer copies whose scaffold still fits the quota. Violate it only when every
+        # available row belongs to a scaffold which has already reached the cap.
+        copy_rows = rows
+        if quota is not None:
+            compliant_copy_rows = [
+                row for row in rows
+                if population_counts[_diversity_key_for_row(row)] < quota]
+            if compliant_copy_rows:
+                copy_rows = compliant_copy_rows
+        _, row, scaffold = draw(copy_rows, 'duplicate_fallback')
         is_violation = quota is not None and population_counts[scaffold] >= quota
         selected.append(row)
         population_counts[scaffold] += 1
