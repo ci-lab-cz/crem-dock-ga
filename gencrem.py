@@ -932,6 +932,13 @@ class GeneticAlgorithm(object):
                         database.ensure_diversity_scaffolds(conn)
                         archive_rows = database.get_alive_docked_mol_diversity_terms(
                             conn, self.dock_scoring)
+                        if len(self.terms) > 0:
+                            n_incomplete = sum(row[2] is None for row in archive_rows)
+                            archive_rows = [row for row in archive_rows if row[2] is not None]
+                            if n_incomplete:
+                                logging.debug(
+                                    f'Initial population: exclude {n_incomplete} DB candidates '
+                                    f'without mol_fitness.')
                         while len(self.initial_data) < n_required_mols:
                             selectable_rows = [row for row in archive_rows
                                                if row[0] not in archive_unreadable_smis]
@@ -1034,6 +1041,13 @@ class GeneticAlgorithm(object):
                 database.ensure_diversity_scaffolds(conn)
                 archive_rows = database.get_alive_docked_mol_diversity_terms(
                     conn, self.dock_scoring)
+                if len(self.terms) > 0:
+                    n_incomplete = sum(row[2] is None for row in archive_rows)
+                    archive_rows = [row for row in archive_rows if row[2] is not None]
+                    if n_incomplete:
+                        logging.debug(
+                            f'Initial population: exclude {n_incomplete} DB candidates without '
+                            f'mol_fitness.')
                 selected_rows, _ = mutation._select_population_archive_rows(
                     rows=archive_rows, selected_mols=self.initial_data,
                     n_to_select=n_required_mols - len(self.initial_data),
