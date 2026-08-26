@@ -154,7 +154,8 @@ def _select_population_archive_rows(rows, selected_mols, n_to_select, random_obj
                                     n_mol_fitness_terms, n_iteration, quota=None,
                                     diverse_fill=True, reason='population selection',
                                     allow_copies=True, deprioritized_smis=None,
-                                    allow_quota_violations=True, hard_unseen=True):
+                                    allow_quota_violations=True, hard_unseen=True,
+                                    warn_quota_violations=True):
     """Fill population deficits from unique DB rows, then copy only if unavoidable.
 
     Diverse filling gives absent scaffolds priority and applies the historical/population scaffold
@@ -165,6 +166,8 @@ def _select_population_archive_rows(rows, selected_mols, n_to_select, random_obj
     defer quota violations so a later fallback group gets a chance to satisfy the quota.
     ``hard_unseen`` reserves the first stage for absent scaffolds; when false, all unique candidates
     in a group remain selectable with soft historical/population scaffold weights.
+    ``warn_quota_violations`` lets a caller defer the warning until it has verified that selected
+    DB rows are readable; returned statistics are unchanged.
     """
     if n_to_select <= 0 or not rows:
         return [], {'violations': 0, 'copies': 0}
@@ -276,7 +279,7 @@ def _select_population_archive_rows(rows, selected_mols, n_to_select, random_obj
         n_violations += int(is_violation)
         n_copies += 1
 
-    if n_violations:
+    if n_violations and warn_quota_violations:
         logging.warning(
             f'Iteration {n_iteration}: scaffold quota {quota} could not fill {n_violations} '
             f'population positions for {reason}; weighted quota-violating candidates were used '
@@ -417,16 +420,17 @@ def _replace_positions(conn, populations, positions, random_object, scoring, n_m
     their fitness among the docked molecules which are not dead ends. This selection and assignment
     step is also used for pre-mutation repair and lifetime restart; it never changes dead-end flags.
 
-    The candidates are read once per iteration, not once per position. Ordinary replacement uses
-    one weighted sample without replacement and then copies only if unique candidates are
-    insufficient. Diverse replacement draws sequentially so that it can remove a selected unseen
-    scaffold and update population-representation weights; copies are its last fallback. The DB is
-    still scanned only once per replacement event.
+    Candidate rows are read once per replacement event. Positions are selected and loaded
+    sequentially so an unreadable row can be excluded immediately and the fitness, diversity and
+    quota weights can be recalculated before trying another candidate. Successfully loaded
+    molecules are cached for unavoidable copy fallback, but every population position receives an
+    independent RDKit Mol object.
     """
     # The DB queries already exclude dead ends and undocked rows, and smi is unique in the mols
     # table. Multi-objective replacement additionally requires the calculated mol_fitness, just as
     # survival/archive selection does; otherwise one NULL would silently reduce the complete draw
     # to docking-only weights in _fitness_weights().
+    positions = list(positions)
     if not positions:
         return set()
 
@@ -444,25 +448,6 @@ def _replace_positions(conn, populations, positions, random_object, scoring, n_m
                 logging.debug(
                     f'Iteration {n_iteration}: exclude {n_incomplete} replacement candidates '
                     f'without mol_fitness for {replacement_reason}.')
-        if scaffold_quota is not None:
-            excluded_positions = set(positions)
-            selected_mols = [
-                mol for n_population, population in enumerate(populations)
-                for n_chromosome, mol in enumerate(population.chromosomes)
-                if (n_population, n_chromosome) not in excluded_positions]
-            candidates, _ = _select_population_archive_rows(
-                rows=rows, selected_mols=selected_mols, n_to_select=len(positions),
-                quota=scaffold_quota, diverse_fill=diverse_fill,
-                random_object=random_object, scoring=scoring,
-                n_mol_fitness_terms=n_mol_fitness_terms, n_iteration=n_iteration,
-                reason=replacement_reason)
-        else:
-            candidates = _select_diverse_replacement_rows(
-                rows=rows, populations=populations, n_to_select=len(positions),
-                random_object=random_object, scoring=scoring,
-                n_mol_fitness_terms=n_mol_fitness_terms, excluded_positions=positions)
-        n_to_draw = len(candidates)
-        drawn_candidates = candidates
     else:
         rows = sorted(
             (row for row in database.get_alive_docked_mol_terms(conn)
@@ -475,9 +460,6 @@ def _replace_positions(conn, populations, positions, random_object, scoring, n_m
                 logging.debug(
                     f'Iteration {n_iteration}: exclude {n_incomplete} replacement candidates '
                     f'without mol_fitness for {replacement_reason}.')
-    in_population = {mol.GetProp('__smi') for population in populations
-                     for mol in population.chromosomes}
-
     # A molecule which violates a hard cutoff of the run (rmsd above --rmsd, or a PLIF map entry
     # of 0) has the fitness 1e-08 and is not filtered out separately: the weighting already makes it
     # practically unreachable, because mol_fitness enters as (f^n * sqrt(w))^(1/(n+1)). Measured
@@ -485,13 +467,7 @@ def _replace_positions(conn, populations, positions, random_object, scoring, n_m
     # 0.13 % at 90 % and 1.4 % at 99 % with one fitness term, and ~100 times less with two. When
     # every molecule is rejected it has to be used anyway, which an explicit filter would also have
     # to allow.
-    if not diverse_fill and scaffold_quota is None:
-        candidates = [row for row in rows if row[0] not in in_population]
-        if not candidates:
-            # everything which is alive is already in the population, so a copy is better than
-            # keeping a molecule which cannot generate anything
-            candidates = rows
-    if not candidates:
+    if not rows:
         if replacement_reason == 'dead end':
             logging.warning(f'Iteration {n_iteration}: no molecule is left to replace the '
                             f'{len(positions)} dead ends of this iteration. They stay in the '
@@ -502,35 +478,67 @@ def _replace_positions(conn, populations, positions, random_object, scoring, n_m
                             f'The molecules stay in the population.')
         return set()
 
-    if not diverse_fill and scaffold_quota is None:
-        n_to_draw = min(len(positions), len(candidates))
-        weights = _fitness_weights(candidates, scoring, n_mol_fitness_terms)
-        drawn = random_object.choice(len(candidates), size=n_to_draw, replace=False, p=weights)
-        drawn_candidates = [candidates[int(candidate_idx)] for candidate_idx in drawn]
+    def select_one(candidate_rows, pending_positions):
+        """Select one row against the population state after all successful earlier replacements."""
+        if scaffold_quota is not None:
+            excluded_positions = set(pending_positions)
+            selected_mols = [
+                mol for n_population, population in enumerate(populations)
+                for n_chromosome, mol in enumerate(population.chromosomes)
+                if (n_population, n_chromosome) not in excluded_positions]
+            return _select_population_archive_rows(
+                rows=candidate_rows, selected_mols=selected_mols, n_to_select=1,
+                quota=scaffold_quota, diverse_fill=diverse_fill,
+                random_object=random_object, scoring=scoring,
+                n_mol_fitness_terms=n_mol_fitness_terms, n_iteration=n_iteration,
+                reason=replacement_reason, warn_quota_violations=False)
+        if diverse_fill:
+            selected = _select_diverse_replacement_rows(
+                rows=candidate_rows, populations=populations, n_to_select=1,
+                random_object=random_object, scoring=scoring,
+                n_mol_fitness_terms=n_mol_fitness_terms,
+                excluded_positions=pending_positions)
+            return selected, {'violations': 0, 'copies': 0}
 
-        # Use every eligible unique molecule before allowing copies. An alive copy is preferable to
-        # leaving a dead molecule in a population slot when the unique pool is too small.
-        n_remaining = len(positions) - len(drawn_candidates)
-        if n_remaining:
-            weights = _fitness_weights(rows, scoring, n_mol_fitness_terms)
-            drawn = random_object.choice(len(rows), size=n_remaining, replace=True, p=weights)
-            drawn_candidates.extend(rows[int(candidate_idx)] for candidate_idx in drawn)
-        n_to_draw = len(drawn_candidates)
+        in_population = {mol.GetProp('__smi') for population in populations
+                         for mol in population.chromosomes}
+        candidates = [row for row in candidate_rows if row[0] not in in_population]
+        is_copy = not candidates
+        if is_copy:
+            # Everything alive is already represented, so a copy is preferable to retaining a
+            # molecule which cannot generate anything.
+            candidates = candidate_rows
+        weights = _fitness_weights(candidates, scoring, n_mol_fitness_terms)
+        candidate = candidates[int(random_object.choice(len(candidates), p=weights))]
+        return [candidate], {'violations': 0, 'copies': int(is_copy)}
 
     replaced_positions = set()
-    for (n_population, n_chromosome), candidate in zip(positions, drawn_candidates):
+    unreadable_smis, loaded_mols = set(), {}
+    quota_violations = quota_copies = 0
+    pending_positions = list(positions)
+    while pending_positions:
+        position = pending_positions[0]
+        candidate_rows = [row for row in rows if row[0] not in unreadable_smis]
+        if not candidate_rows:
+            break
+        candidates, stats = select_one(candidate_rows, pending_positions)
+        if not candidates:
+            break
+        candidate = candidates[0]
         smi = candidate[0]
-        replacement = database.get_mols_from_db(conn=conn, id_list=[smi], id_term='smi')
-        if not replacement:
-            if replacement_reason == 'dead end':
-                logging.warning(f'Iteration {n_iteration}: the replacement {smi} could not be read '
-                                f'from DB. The dead end stays in the population.')
-            else:
-                logging.warning(f'Iteration {n_iteration}: {replacement_reason} candidate {smi} '
-                                f'could not be read from DB. The current molecule stays in the '
-                                f'population.')
+        if smi not in loaded_mols:
+            loaded = database.get_mols_from_db(conn=conn, id_list=[smi], id_term='smi')
+            loaded_mols[smi] = loaded[0] if loaded else None
+        if loaded_mols[smi] is None:
+            unreadable_smis.add(smi)
+            logging.warning(
+                f'Iteration {n_iteration}: {replacement_reason} candidate {smi} could not be read '
+                f'from DB and is excluded; another candidate will be tried for position '
+                f'{position}.')
             continue
-        replacement = replacement[0]
+
+        n_population, n_chromosome = position
+        replacement = Chem.Mol(loaded_mols[smi])
         replacement.SetIntProp('__lifetime', 0)
         old_smi = populations[n_population].chromosomes[n_chromosome].GetProp('__smi')
         if replacement_reason == 'dead end':
@@ -539,12 +547,22 @@ def _replace_positions(conn, populations, positions, random_object, scoring, n_m
             logging.info(f'Iteration {n_iteration}: {replacement_reason} replaces {old_smi} '
                          f'by {smi}')
         populations[n_population].chromosomes[n_chromosome] = replacement
-        replaced_positions.add((n_population, n_chromosome))
+        replaced_positions.add(position)
+        pending_positions.pop(0)
+        quota_violations += stats['violations']
+        quota_copies += stats['copies']
 
-    if n_to_draw < len(positions):
-        logging.warning(f'Iteration {n_iteration}: only {n_to_draw} of {len(positions)} dead ends '
-                        f'could be replaced, there are not enough molecules in DB. The others stay '
-                        f'in the population.')
+    if quota_violations:
+        logging.warning(
+            f'Iteration {n_iteration}: scaffold quota {scaffold_quota} could not fill '
+            f'{quota_violations} population positions for {replacement_reason}; weighted '
+            f'quota-violating candidates were used ({quota_copies} copies).')
+    if len(replaced_positions) < len(positions):
+        target = 'dead-end' if replacement_reason == 'dead end' else replacement_reason
+        logging.warning(
+            f'Iteration {n_iteration}: only {len(replaced_positions)} of {len(positions)} '
+            f'{target} positions could be replaced; no readable eligible DB molecule remains. '
+            f'The others stay in the population.')
     return replaced_positions
 
 
