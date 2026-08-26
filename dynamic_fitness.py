@@ -228,6 +228,8 @@ def calculate_full_fitness(parents_and_children_list, n_mol_fitness_terms, scori
     if norm_func == 'softmax':
         docking_scaled = softmax(scores=docking_scores, scoring=scoring)
     else:
+        # The CLI no longer exposes --norm_func, so this branch is currently unreachable from
+        # normal gencrem.py runs. Keep it for programmatic callers/tests that still exercise it.
         docking_scaled = piecewise_asym_sigmoid(scores=docking_scores, scoring=scoring, pool=pool)
     logging.debug(f'Finish dynamic fitness calculation in {round(time.time()-s, 3)} s for {norm_func}')
 

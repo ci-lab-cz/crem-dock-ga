@@ -86,7 +86,7 @@ class GeneticAlgorithm(object):
                  norm_func='softmax', stop_if_converged=False, convergence_rate=0.85, convergence_method='duplication',
                  n_iter_converged=5, no_contrib=False, verbose=False, seed=None,
                  max_n_mols=None, fitness_sharing=None, diverse_fill=True,
-                 scaffold_quota=None):
+                 scaffold_quota=None, archive_refresh_fraction=0.0):
         """Instantiate the Genetic Algorithm.
         :type dock_program: gnina or vina
         :param  source_fname: SMILES or SDF with 3D coordinates
@@ -102,6 +102,8 @@ class GeneticAlgorithm(object):
          (replace first random molecule in the new replicas_populations)
         :param maximise_fitness: bool
         :param population_size: int max number of molecules per replicas_populations
+        :param archive_refresh_fraction: fraction of each survival population reserved for older
+         eligible DB molecules; 0 disables partial archive refresh
         :param protonation: bool
         :param random seed: int. defaults to None
         """
@@ -126,6 +128,12 @@ class GeneticAlgorithm(object):
         if scaffold_quota is not None and gen_mode != 'survival':
             raise ValueError('--scaffold_quota is currently supported only with --mode survival')
         self.scaffold_quota = scaffold_quota
+        if not 0 <= archive_refresh_fraction <= 1:
+            raise ValueError('archive_refresh_fraction must be between 0 and 1: '
+                             f'{archive_refresh_fraction}')
+        if archive_refresh_fraction > 0 and gen_mode != 'survival':
+            raise ValueError('--archive_refresh_fraction is supported only with --mode survival')
+        self.archive_refresh_fraction = archive_refresh_fraction
         self.gen_mode = gen_mode
         self.norm_func = norm_func
         self.elitism = elitism
@@ -1105,6 +1113,10 @@ class GeneticAlgorithm(object):
                                                                          fitness_sharing=self.fitness_sharing,
                                                                          diverse_fill=self.diverse_fill,
                                                                          scaffold_quota=self.scaffold_quota,
+                                                                         archive_refresh_fraction=getattr(
+                                                                             self,
+                                                                             'archive_refresh_fraction',
+                                                                             0.0),
                                                                          n_iteration=self.n_iteration,
                                                                          max_lifetime=self.max_lifetime,
                                                                          verbose=self.verbose,
@@ -1978,14 +1990,18 @@ def main():
         help='Disable default diverse DB archive filling. Unique DB molecules are still used before '
              'copies, but are selected by fitness alone without unseen-scaffold priority or '
              'historical/current scaffold penalties.')
+    parser2.add_argument(
+        '--archive_refresh_fraction', default=0.0, type=float,
+        help='In survival mode, reserve this fraction of every next population for molecules '
+             'reintroduced from older DB history. The number of positions is rounded up. Primary '
+             'refresh candidates exclude the previous population and current parent/child pool. '
+             'Must be between 0 and 1; 0 disables refresh.')
     parser2.add_argument('--max_lifetime', default=20, type=int,
                          help='To prevent population stagnation, count every iteration in which a '
                               'molecule remains in the population without an accepted child. Once '
                               'the counter has reached this value, restart it if it remains again.')
     parser2.add_argument('--mode', default='parallel', choices=['parallel', 'survival'],
                          help='GenCrem optimization mode')
-    parser2.add_argument('--norm_func', default='softmax', choices=['softmax', 'piecewise'],
-                         help='GenCrem fitness normalization function')
     parser2.add_argument('--stop_if_converged', action='store_true', default=False,
                          help='Stop run when rate of duplicated mols >= 0.85 (this value can be changed via )'
                               'for the last --n_iter_converged iterations, '
@@ -2118,7 +2134,8 @@ def main():
                                                                       'n_iteration', 'n_mols',
                                                                       'config', 'fitness_sharing',
                                                                       'diverse_fill',
-                                                                      'scaffold_quota'])
+                                                                      'scaffold_quota',
+                                                                      'archive_refresh_fraction'])
         for arg in supplied_args:
             # A newly introduced option is absent from output DBs created by an older version.
             args_dict.pop(arg, None)
@@ -2159,6 +2176,11 @@ def main():
         raise ValueError(f'scaffold_quota must be a positive integer: {args.scaffold_quota}')
     if args.scaffold_quota is not None and args.mode != 'survival':
         raise ValueError('--scaffold_quota is currently supported only with --mode survival')
+    if not 0 <= args.archive_refresh_fraction <= 1:
+        raise ValueError('archive_refresh_fraction must be between 0 and 1: '
+                         f'{args.archive_refresh_fraction}')
+    if args.archive_refresh_fraction > 0 and args.mode != 'survival':
+        raise ValueError('--archive_refresh_fraction is supported only with --mode survival')
     if args.n_iter_converged < 1:
         raise ValueError(f'n_iter_converged should be a positive number: {args.n_iter_converged}')
     if not 0 <= args.convergence_rate <= 1:
@@ -2246,6 +2268,7 @@ def main():
                          fitness_sharing=args.fitness_sharing,
                          diverse_fill=args.diverse_fill,
                          scaffold_quota=args.scaffold_quota,
+                         archive_refresh_fraction=args.archive_refresh_fraction,
                          crem_dbname=args.db,
                          maximise_fitness=True,
                          population_size=args.population_size,
@@ -2268,7 +2291,7 @@ def main():
                          max_lifetime=args.max_lifetime,
                          gen_mode=args.mode,
                          no_contrib=args.no_contrib,
-                         norm_func=args.norm_func,
+                         norm_func='softmax',
                          stop_if_converged=args.stop_if_converged,
                          convergence_rate=args.convergence_rate,
                          convergence_method=args.convergence_method,

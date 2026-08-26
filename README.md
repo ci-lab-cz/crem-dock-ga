@@ -36,7 +36,7 @@ One iteration of the genetic algorithm:
 2. **Filtering.** A candidate is discarded when it exceeds the physicochemical limits (`--mw`, `--rtb`, `--logp`, `--tpsa`), when its similarity to the input molecule is outside `--min_tanimoto` / `--max_tanimoto`, or when it is already stored in the output DB. A molecule is mutated until it produces a molecule which is not in the DB yet, so no docking time is spent on molecules which are already known.
 3. **Docking.** The new molecules are docked with [EasyDock](https://github.com/ci-lab-cz/easydock) (`--program`, `--config`), optionally after protonation (`--protonation`) and tautomer generation.
 4. **Atom contributions.** Unless `--no_contrib` is given, every atom is masked and the molecule is rescored, which shows which atoms contribute to the binding. Well-fitted parts are protected in the next iteration, poorly fitted ones are offered to the mutation.
-5. **Fitness.** The docking scores of the population are scaled (`--norm_func`), and the terms which were asked for - the similarity to the reference protein-ligand contacts (`--plif`) and the RMSD to the parent pose (`--rmsd`) - are combined with them as a geometric mean.
+5. **Fitness.** The docking scores of the population are scaled with the default softmax normalization, and the terms which were asked for - the similarity to the reference protein-ligand contacts (`--plif`) and the RMSD to the parent pose (`--rmsd`) - are combined with them as a geometric mean.
 6. **Selection.** In `--mode parallel` every molecule competes with its own child; in `--mode survival` the whole population is drawn from the parents and their children by fitness, optionally keeping the best molecule (`--elitism`).
 7. **Bookkeeping.** A molecule which produced nothing new is marked as a dead end and replaced, and a molecule which has not been improved for `--max_lifetime` iterations is restarted to an input molecule.
 
@@ -80,8 +80,9 @@ usage: gencrem.py [-h] [-i FILENAME] -o FILENAME [--hostfile FILENAME] [--log FI
                   [--min_freq MIN_FREQ] [--replace_cycles] [--max_size MAX_SIZE] [--max_inc MAX_INC] [--min_inc MIN_INC] [--n_iteration N_ITERATION]
                   [--n_mols N_MOLS] [--population_size POPULATION_SIZE] [--population_replicas {1}] [--mutation_rate {1}] [--elitism]
                   [--fitness_sharing FITNESS_SHARING] [--scaffold_quota SCAFFOLD_QUOTA]
-                  [--no_diverse_fill] [--max_lifetime MAX_LIFETIME]
-                  [--mode {parallel,survival}] [--norm_func {softmax,piecewise}] [--stop_if_converged]
+                  [--no_diverse_fill] [--archive_refresh_fraction ARCHIVE_REFRESH_FRACTION]
+                  [--max_lifetime MAX_LIFETIME]
+                  [--mode {parallel,survival}] [--stop_if_converged]
                   [--convergence_rate CONVERGENCE_RATE] [--convergence_method {duplication,improvement}] [--no_duplicates] [--no_contrib] [--rmsd RMSD] [--mw MW]
                   [--allow_duplicates] [--rtb RTB] [--logp LOGP] [--tpsa TPSA] [--plif [PLIF ...]]
                   [--plif_map [scaled values for each PLIF similarity value: 0 contacts, 1 contact ... any Nth contacts ...]] [--no_tautomerization] [--no_redock]
@@ -148,12 +149,14 @@ Genetic parameters:
                         less historically explored scaffolds in the docked DB. Parallel mode is not supported. (default: None)
   --no_diverse_fill     Disable default diverse DB archive filling. Unique DB molecules are still used before copies, but are selected by fitness alone without unseen-
                         scaffold priority or historical/current scaffold penalties. (default: True)
+  --archive_refresh_fraction ARCHIVE_REFRESH_FRACTION
+                        In survival mode, reserve this fraction of every next population for molecules reintroduced from older DB history. The number of positions is
+                        rounded up. Primary refresh candidates exclude the previous population and current parent/child pool. Must be between 0 and 1; 0 disables
+                        refresh. (default: 0.0)
   --max_lifetime MAX_LIFETIME
                         To prevent population stagnation, restart a molecule to the initial molecule if it stays unchanged for 20 generations in a row. (default: 20)
   --mode {parallel,survival}
                         GenCReM optimization mode (default: parallel)
-  --norm_func {softmax,piecewise}
-                        GenCReM fitness normalization function (default: softmax)
   --stop_if_converged   Stop the run when, for the last 5 iterations, the rate of duplicated molecules is >= 0.85 (this value can be changed), meaning the algorithm
                         has already explored local space and cannot find more new solutions. (default: False)
   --convergence_rate CONVERGENCE_RATE
@@ -199,7 +202,7 @@ gencrem.py -i example/2btr_A_ligand_protected_atoms.sdf -o output.db \
   --n_iteration 100 --no_tautomerization \
   --program gnina --protonation molgpka \
   --radius 3 --no_duplicates \
-  --mode survival --elitism --norm_func softmax \
+  --mode survival --elitism \
    --stop_if_converged --max_lifetime 15 \
    --convergence_rate 0.9 --convergence_method duplication \
    --no_redock
@@ -296,6 +299,7 @@ A molecule which generates no new molecule in an iteration has no unknown replac
 - **The replacement** is a molecule of the output DB, drawn with a probability proportional to its fitness (docking scores scaled with the same softmax the algorithm uses, combined with `mol_fitness` when `--plif` or `--rmsd` is used), among the docked molecules which are not dead ends. Molecules absent from the population and unique simultaneous replacements are used first; copies are used only to fill otherwise unavoidable empty/dead slots.
 - **Diverse population filling** is enabled by default. Whenever survival selection lacks unique candidates, or a dead-end/lifetime restart needs a replacement, DB molecules from scaffolds absent from the population are tried first. Every eligible compound remains selectable, with temporary weight `fitness / historical_scaffold_count`; represented scaffolds use `fitness / (historical_scaffold_count * (1 + population_scaffold_count))`. Unique molecules are exhausted before exact copies. `--no_diverse_fill` disables scaffold priority and penalties, but still fills from unique alive, docked DB molecules using fitness weights before copying. This policy does not change `mol_fitness` or dead-end state.
 - **Population scaffold quota** is enabled with `--scaffold_quota N` and currently requires `--mode survival`. The elite counts toward the quota. Other parent/child survivors are drawn probabilistically by their temporary selection weights, with at most N members of one diversity scaffold when the pool permits it. Missing positions use the same DB filling policy. If the DB cannot satisfy the quota, unique quota-violating molecules and finally copies preserve population size, and the violation is logged. With `--no_diverse_fill`, quota-compliant and then quota-violating DB candidates are weighted only by fitness. The option does not change `mol_fitness` or retire a scaffold globally. DEBUG logs report survivor skips, archive draws and weights, injections, final scaffold counts, violations and copies.
+- **Partial archive refresh** is enabled with `--archive_refresh_fraction F` in survival mode. Every iteration reserves `ceil(population_size * F)` positions, capped so an elite is retained when `--elitism` is active. The primary refresh stage excludes the complete previous population and the complete current parent/child survival pool, genuinely reintroducing eligible, alive and docked molecules from older DB history. With the default diverse filling, molecules from scaffolds absent from the retained population are selected first; `--no_diverse_fill` uses fitness-only weighting. If older history is insufficient, unused local parent/child candidates are restored first, followed by other unique alive DB molecules (including former population members), and copies only as the final population-size fallback. `--scaffold_quota`, when enabled, applies to the combined population; fitness sharing applies only to local parent/child selection weights. DEBUG logs report the requested and reserved positions and each fallback source. The default is `0`, which leaves the existing survival procedure unchanged.
 - **The run stops** when every molecule of the population and every input molecule is a dead end and no docked, non-dead DB replacement remains: `the accessible chemical space is exhausted for these settings`.
 - **The log** reports how many molecules were marked in an iteration and how many are dead in total; the end of a run summarizes how many of the generated and of the input molecules are dead ends.
 
