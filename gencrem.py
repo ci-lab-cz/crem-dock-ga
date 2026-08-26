@@ -848,7 +848,7 @@ class GeneticAlgorithm(object):
         # self.initial_data = initial_data  # [] # if one don't want to include input mols in initial iteration, but only put mutations
         # TODO if add initial mols to all populations?
 
-        if len(self.initial_data) == n_required_mols:
+        if len(self.initial_data) == n_required_mols and self.scaffold_quota is None:
             logging.info('Initial populations: Use input data')
 
         if len(self.initial_data) < n_required_mols:
@@ -865,7 +865,127 @@ class GeneticAlgorithm(object):
                 #                      range(n_required_mols - len(self.initial_data))]
                 # self.initial_data = self.initial_data + np.array(self.initial_data)[idxs_to_duplicate]
 
-        if len(self.initial_data) > n_required_mols:
+        # Seeds define the initial search directions and therefore take precedence over the
+        # scaffold quota. Keep every seed when the population has room, then select generated
+        # candidates and DB archive rows around them without exceeding the quota when possible.
+        # When there are more seeds than positions, select only among seeds and do not use the DB.
+        if self.scaffold_quota is not None:
+            generated_selected_count = generated_quota_skips = 0
+            retained_seed_counts = Counter()
+            if len(start_data) > n_required_mols:
+                seed_fitness = dynamic_fitness.calculate_full_fitness(
+                    parents_and_children_list=start_data,
+                    n_mol_fitness_terms=len(self.terms), scoring=self.dock_scoring,
+                    pool=self.pool, norm_func=self.norm_func)
+                n_weighted = min(n_required_mols, len(seed_fitness))
+                if n_weighted:
+                    probs = np.asarray(seed_fitness[:, 1], dtype=float)
+                    probs_sum = probs.sum()
+                    if probs_sum > 0:
+                        probs = probs / probs_sum
+                    else:
+                        logging.warning('All fitness values of the seed candidates are 0. '
+                                        'Seeds are selected uniformly.')
+                        probs = np.full(len(probs), 1 / len(probs))
+                    selected_idxs = self.random_object.choice(
+                        range(len(seed_fitness)), size=n_weighted, replace=False, p=probs)
+                    retained_seeds = list(seed_fitness[selected_idxs, 0])
+                else:
+                    retained_seeds = []
+                if len(retained_seeds) < n_required_mols:
+                    retained_smis = {mol.GetProp('__smi') for mol in retained_seeds}
+                    retained_seeds.extend(
+                        mol for mol in start_data if mol.GetProp('__smi') not in retained_smis)
+                self.initial_data = retained_seeds[:n_required_mols]
+                retained_seed_counts.update(
+                    mutation._diversity_key_for_mol(mol) for mol in self.initial_data)
+                logging.warning(
+                    f'There are {len(start_data)} seed molecules for {n_required_mols} initial '
+                    f'population positions; retain {n_required_mols} seeds, weighted by fitness '
+                    f'where available, and skip generated/DB candidates.')
+            else:
+                retained_mols = list(start_data)
+                retained_seed_counts.update(
+                    mutation._diversity_key_for_mol(mol) for mol in retained_mols)
+                seed_smis = {mol.GetProp('__smi') for mol in start_data}
+                generated_mols = [mol for mol in self.initial_data
+                                  if mol.GetProp('__smi') not in seed_smis]
+                generated_fitness = dynamic_fitness.calculate_full_fitness(
+                    parents_and_children_list=generated_mols,
+                    n_mol_fitness_terms=len(self.terms), scoring=self.dock_scoring,
+                    pool=self.pool, norm_func=self.norm_func)
+                generated_idxs, generated_quota_skips = mutation.select_with_scaffold_quota(
+                    mols_with_fitness=generated_fitness,
+                    n_to_select=n_required_mols - len(retained_mols),
+                    already_selected=retained_mols, quota=self.scaffold_quota,
+                    random_object=self.random_object, n_iteration=0,
+                    source='initial generated candidates')
+                retained_mols.extend(generated_fitness[generated_idxs, 0]
+                                     if len(generated_idxs) else [])
+                generated_selected_count = len(generated_idxs)
+                self.initial_data = retained_mols
+
+                archive_unreadable_smis = set()
+                if len(self.initial_data) < n_required_mols:
+                    with sqlite3.connect(self.out_dbname) as conn:
+                        database.ensure_diversity_scaffolds(conn)
+                        archive_rows = database.get_alive_docked_mol_diversity_terms(
+                            conn, self.dock_scoring)
+                        while len(self.initial_data) < n_required_mols:
+                            selectable_rows = [row for row in archive_rows
+                                               if row[0] not in archive_unreadable_smis]
+                            selected_rows, _ = mutation._select_population_archive_rows(
+                                rows=selectable_rows, selected_mols=self.initial_data,
+                                n_to_select=n_required_mols - len(self.initial_data),
+                                quota=self.scaffold_quota, diverse_fill=self.diverse_fill,
+                                random_object=self.random_object, scoring=self.dock_scoring,
+                                n_mol_fitness_terms=len(self.terms), n_iteration=0,
+                                reason='initial population deficit')
+                            if not selected_rows:
+                                break
+                            selected_mols = database.get_mols_from_db(
+                                conn=conn, id_list=[row[0] for row in selected_rows], id_term='smi')
+                            selected_by_smi = {
+                                mol.GetProp('__smi'): mol for mol in selected_mols}
+                            for row in selected_rows:
+                                mol = selected_by_smi.get(row[0])
+                                if mol is None:
+                                    archive_unreadable_smis.add(row[0])
+                                    logging.warning(
+                                        f'Initial population archive candidate {row[0]} could '
+                                        f'not be read from DB and was skipped.')
+                                    continue
+                                self.initial_data.append(Chem.Mol(mol))
+
+            counts = Counter(mutation._diversity_key_for_mol(mol)
+                             for mol in self.initial_data)
+            seed_violations = sum(max(0, count - self.scaffold_quota)
+                                  for count in retained_seed_counts.values())
+            final_violations = sum(max(0, count - self.scaffold_quota)
+                                   for count in counts.values())
+            if seed_violations:
+                preservation = ('all seeds are preserved' if len(start_data) <= n_required_mols
+                                else 'the retained seed subset is preserved')
+                logging.warning(
+                    f'Initial seeds exceed scaffold quota {self.scaffold_quota} by '
+                    f'{seed_violations} positions; {preservation}.')
+            logging.debug(
+                f'Initial scaffold quota result: quota={self.scaffold_quota}, '
+                f'seeds_available={len(start_data)}, '
+                f'seeds_retained={sum(retained_seed_counts.values())}, '
+                f'generated_selected={generated_selected_count}, '
+                f'generated_quota_skips={generated_quota_skips}, '
+                f'{len(self.initial_data)} molecules, {len(counts)} unique scaffolds, '
+                f'largest scaffold group={max(counts.values(), default=0)}, '
+                f'quota_violations={final_violations}, '
+                f'copies={len(self.initial_data) - len({mol.GetProp("__smi") for mol in self.initial_data})}')
+
+            if len(self.initial_data) < n_required_mols:
+                logging.warning('No docked molecule could be read from DB to fill the initial '
+                                f'population. It stays smaller than requested: '
+                                f'{len(self.initial_data)} < {n_required_mols}')
+
+        elif len(self.initial_data) > n_required_mols:
             # get best n_attempt molecules
             logging.debug(f'Generated more candidates than necessary ({len(self.initial_data)} > {n_required_mols}). '
                           f'Best topN required molecules will be selected')
@@ -903,12 +1023,10 @@ class GeneticAlgorithm(object):
                     f'Selected: {[(i.GetProp("_Name"), i.GetProp("_docking_score")) for i in self.initial_data]} '
                     f'Length: {len(self.initial_data)}')
 
-        # couldn't find enough candidates within __add_new_starting_mols function
-        if len(self.initial_data) < n_required_mols:
+        if self.scaffold_quota is None and len(self.initial_data) < n_required_mols:
             logging.debug(f'Could not find enough init candidates. '
-                          f'Missing {n_required_mols - len(self.initial_data)} candidates.'
+                          f'Missing {n_required_mols - len(self.initial_data)} candidates. '
                           f'It will be filled from the DB archive.')
-
             with sqlite3.connect(self.out_dbname) as conn:
                 database.ensure_diversity_scaffolds(conn)
                 archive_rows = database.get_alive_docked_mol_diversity_terms(
@@ -926,41 +1044,11 @@ class GeneticAlgorithm(object):
             additions = [Chem.Mol(selected_by_smi[row[0]]) for row in selected_rows
                          if row[0] in selected_by_smi]
             self.initial_data = list(self.initial_data) + additions
+
             if len(self.initial_data) < n_required_mols:
                 logging.warning('No docked molecule could be read from DB to fill the initial '
                                 f'population. It stays smaller than requested: '
                                 f'{len(self.initial_data)} < {n_required_mols}')
-
-        if self.scaffold_quota is not None:
-            with sqlite3.connect(self.out_dbname) as conn:
-                database.ensure_diversity_scaffolds(conn)
-                archive_rows = database.get_alive_docked_mol_diversity_terms(
-                    conn, self.dock_scoring)
-                selected_rows, archive_stats = mutation._select_population_archive_rows(
-                    rows=archive_rows, selected_mols=[], n_to_select=n_required_mols,
-                    quota=self.scaffold_quota, diverse_fill=self.diverse_fill,
-                    random_object=self.random_object,
-                    scoring=self.dock_scoring, n_mol_fitness_terms=len(self.terms),
-                    n_iteration=0, reason='initial population')
-                selected_mols = database.get_mols_from_db(
-                    conn=conn, id_list=[row[0] for row in selected_rows], id_term='smi')
-            selected_by_smi = {mol.GetProp('__smi'): mol for mol in selected_mols}
-            quota_initial_data = [Chem.Mol(selected_by_smi[row[0]]) for row in selected_rows
-                                  if row[0] in selected_by_smi]
-            if len(quota_initial_data) == n_required_mols:
-                self.initial_data = quota_initial_data
-                counts = Counter(mutation._diversity_key_for_mol(mol)
-                                 for mol in self.initial_data)
-                logging.debug(
-                    f'Initial scaffold quota result: quota={self.scaffold_quota}, '
-                    f'{len(self.initial_data)} molecules, {len(counts)} unique scaffolds, '
-                    f'largest scaffold group={max(counts.values(), default=0)}, '
-                    f'quota_violations={archive_stats["violations"]}, '
-                    f'copies={archive_stats["copies"]}')
-            else:
-                logging.warning(
-                    f'Initial scaffold quota selection returned {len(quota_initial_data)} of '
-                    f'{n_required_mols} readable molecules; keep the existing initial population.')
 
         logging.debug(f'Finish initialization of starting molecules: '
                       f'Length: {len(self.initial_data)} '
@@ -1983,8 +2071,9 @@ def main():
         '--scaffold_quota', default=None, type=int,
         help='Opt-in survival-mode population diversity. Select at most this many molecules of '
              'one diversity scaffold when possible, then fill missing positions from less '
-             'historically explored scaffolds in the docked DB. If the quota is infeasible, '
-             'population size is preserved with a logged fallback. Not supported in parallel mode.')
+             'historically explored scaffolds in the docked DB. Initial seeds take priority and '
+             'may exceed the quota. If the quota is infeasible, population size is preserved with '
+             'a logged fallback. Not supported in parallel mode.')
     parser2.add_argument(
         '--no_diverse_fill', dest='diverse_fill', action='store_false', default=True,
         help='Disable scaffold-aware DB archive filling. Population-external unique molecules are '
