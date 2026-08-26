@@ -102,8 +102,8 @@ class GeneticAlgorithm(object):
          (replace first random molecule in the new replicas_populations)
         :param maximise_fitness: bool
         :param population_size: int max number of molecules per replicas_populations
-        :param archive_refresh_fraction: fraction of each survival population reserved for older
-         eligible DB molecules; 0 disables partial archive refresh
+        :param archive_refresh_fraction: fraction of each survival population reserved for eligible
+         DB molecules outside its previous population and current local pool; 0 disables refresh
         :param protonation: bool
         :param random seed: int. defaults to None
         """
@@ -1987,14 +1987,14 @@ def main():
              'population size is preserved with a logged fallback. Not supported in parallel mode.')
     parser2.add_argument(
         '--no_diverse_fill', dest='diverse_fill', action='store_false', default=True,
-        help='Disable default diverse DB archive filling. Unique DB molecules are still used before '
-             'copies, but are selected by fitness alone without unseen-scaffold priority or '
-             'historical/current scaffold penalties.')
+        help='Disable scaffold-aware DB archive filling. Population-external unique molecules are '
+             'still preferred before recent-pool molecules and copies, but each stage uses fitness '
+             'alone without scaffold priority or historical/current scaffold penalties.')
     parser2.add_argument(
         '--archive_refresh_fraction', default=0.0, type=float,
         help='In survival mode, reserve this fraction of every next population for molecules '
-             'reintroduced from older DB history. The number of positions is rounded up. Primary '
-             'refresh candidates exclude the previous population and current parent/child pool. '
+             'outside its previous population and current parent/child pool. The number of '
+             'positions is rounded up. '
              'Must be between 0 and 1; 0 disables refresh.')
     parser2.add_argument('--max_lifetime', default=20, type=int,
                          help='To prevent population stagnation, count every iteration in which a '

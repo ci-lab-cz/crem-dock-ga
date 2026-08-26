@@ -152,12 +152,18 @@ def _diverse_replacement_weights(rows, scoring, n_mol_fitness_terms,
 def _select_population_archive_rows(rows, selected_mols, n_to_select, random_object, scoring,
                                     n_mol_fitness_terms, n_iteration, quota=None,
                                     diverse_fill=True, reason='population selection',
-                                    allow_copies=True):
+                                    allow_copies=True, deprioritized_smis=None,
+                                    allow_quota_violations=True, hard_unseen=True):
     """Fill population deficits from unique DB rows, then copy only if unavoidable.
 
     Diverse filling gives absent scaffolds priority and applies the historical/population scaffold
     penalty. Ordinary filling uses fitness alone. An optional quota filters the unique candidates;
-    unique quota violations are preferred to exact copies when the cap is infeasible.
+    unique quota violations are preferred to exact copies when the cap is infeasible. When
+    ``deprioritized_smis`` is supplied, unique molecules outside that recent population/local pool
+    are exhausted before its unused members are allowed as fallbacks. A preferred-only caller can
+    defer quota violations so a later fallback group gets a chance to satisfy the quota.
+    ``hard_unseen`` reserves the first stage for absent scaffolds; when false, all unique candidates
+    in a group remain selectable with soft historical/population scaffold weights.
     """
     if n_to_select <= 0 or not rows:
         return [], {'violations': 0, 'copies': 0}
@@ -166,12 +172,14 @@ def _select_population_archive_rows(rows, selected_mols, n_to_select, random_obj
     selected_smis = {mol.GetProp('__smi') for mol in selected_mols}
     population_counts = collections.Counter(_diversity_key_for_mol(mol) for mol in selected_mols)
 
-    def draw(candidates, stage):
+    recent_smis = set(deprioritized_smis or ())
+
+    def draw(candidates, stage, unseen=False):
         base_weights = _fitness_weights(candidates, scoring, n_mol_fitness_terms)
         if diverse_fill:
             adjusted_weights = _diverse_replacement_weights(
                 candidates, scoring, n_mol_fitness_terms,
-                None if stage == 'unseen' else population_counts)
+                None if unseen else population_counts)
         else:
             adjusted_weights = base_weights
         idx = int(random_object.choice(len(candidates), p=adjusted_weights))
@@ -179,7 +187,7 @@ def _select_population_archive_rows(rows, selected_mols, n_to_select, random_obj
         scaffold = _diversity_key_for_row(row)
         historical_count = row[4] or 1
         population_count = population_counts[scaffold]
-        divisor = (historical_count * (1 if stage == 'unseen' else 1 + population_count)
+        divisor = (historical_count * (1 if unseen else 1 + population_count)
                    if diverse_fill else 1)
         logging.debug(
             f'Iteration {n_iteration} population archive selected: reason={reason}, '
@@ -191,46 +199,63 @@ def _select_population_archive_rows(rows, selected_mols, n_to_select, random_obj
             f'draw_probability={adjusted_weights[idx]:.8g}')
         return idx, row, scaffold
 
-    if diverse_fill:
-        # Give one slot to as many absent scaffolds as possible before allowing a second member.
-        candidates = [row for row in rows if row[0] not in selected_smis
-                      and population_counts[_diversity_key_for_row(row)] == 0]
+    preferred_rows = [row for row in rows if row[0] not in recent_smis]
+    fallback_rows = [row for row in rows if row[0] in recent_smis]
+    row_groups = ([(preferred_rows, 'preferred_'), (fallback_rows, 'recent_fallback_')]
+                  if recent_smis else [(rows, '')])
+
+    def select_compliant_unique(group_rows, stage_prefix):
+        # A recent-pool fallback is deliberately soft even during collapse/refresh recovery: the
+        # hard exploration guarantee belongs to the preferred population-external stage.
+        use_hard_unseen = (diverse_fill and hard_unseen
+                           and (not recent_smis or stage_prefix == 'preferred_'))
+        if use_hard_unseen:
+            # Give one slot to as many absent scaffolds as possible before allowing a second member.
+            candidates = [row for row in group_rows if row[0] not in selected_smis
+                          and population_counts[_diversity_key_for_row(row)] == 0]
+            while candidates and len(selected) < n_to_select:
+                _, row, scaffold = draw(candidates, f'{stage_prefix}unseen', unseen=True)
+                selected.append(row)
+                selected_smis.add(row[0])
+                population_counts[scaffold] += 1
+                candidates = [candidate for candidate in candidates
+                              if _diversity_key_for_row(candidate) != scaffold]
+
+        candidates = [row for row in group_rows if row[0] not in selected_smis
+                      and (quota is None
+                           or population_counts[_diversity_key_for_row(row)] < quota)]
+        compliant_stage = (f'{stage_prefix}represented_below_quota'
+                           if use_hard_unseen and quota is not None
+                           else f'{stage_prefix}represented' if use_hard_unseen
+                           else f'{stage_prefix}soft' if diverse_fill
+                           else f'{stage_prefix}fitness')
         while candidates and len(selected) < n_to_select:
-            _, row, scaffold = draw(candidates, 'unseen')
+            idx, row, scaffold = draw(candidates, compliant_stage)
+            candidates.pop(idx)
             selected.append(row)
             selected_smis.add(row[0])
             population_counts[scaffold] += 1
-            candidates = [candidate for candidate in candidates
-                          if _diversity_key_for_row(candidate) != scaffold]
+            if quota is not None:
+                candidates = [candidate for candidate in candidates
+                              if population_counts[_diversity_key_for_row(candidate)] < quota]
 
-    # Use all remaining unique candidates which satisfy the optional simultaneous cap.
-    candidates = [row for row in rows if row[0] not in selected_smis
-                  and (quota is None
-                       or population_counts[_diversity_key_for_row(row)] < quota)]
-    compliant_stage = ('represented_below_quota' if diverse_fill and quota is not None
-                       else 'represented' if diverse_fill else 'fitness')
-    while candidates and len(selected) < n_to_select:
-        idx, row, scaffold = draw(candidates, compliant_stage)
-        candidates.pop(idx)
-        selected.append(row)
-        selected_smis.add(row[0])
-        population_counts[scaffold] += 1
-        if quota is not None:
-            candidates = [candidate for candidate in candidates
-                          if population_counts[_diversity_key_for_row(candidate)] < quota]
+    for group_rows, stage_prefix in row_groups:
+        select_compliant_unique(group_rows, stage_prefix)
 
     # Population size is invariant. If the archive cannot satisfy the cap, exhaust unique rows
     # before making copies and report exactly how many violations were necessary.
     n_violations = 0
-    candidates = ([row for row in rows if row[0] not in selected_smis]
-                  if quota is not None else [])
-    while candidates and len(selected) < n_to_select:
-        idx, row, scaffold = draw(candidates, 'quota_violation')
-        candidates.pop(idx)
-        selected.append(row)
-        selected_smis.add(row[0])
-        population_counts[scaffold] += 1
-        n_violations += 1
+    if quota is not None and allow_quota_violations:
+        for group_rows, stage_prefix in row_groups:
+            candidates = [row for row in group_rows if row[0] not in selected_smis]
+            stage = f'{stage_prefix}quota_violation' if stage_prefix else 'quota_violation'
+            while candidates and len(selected) < n_to_select:
+                idx, row, scaffold = draw(candidates, stage)
+                candidates.pop(idx)
+                selected.append(row)
+                selected_smis.add(row[0])
+                population_counts[scaffold] += 1
+                n_violations += 1
 
     n_copies = 0
     while allow_copies and rows and len(selected) < n_to_select:
@@ -1284,7 +1309,8 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                     f'Iteration {n_iteration} partial archive refresh start: '
                     f'fraction={archive_refresh_fraction}, requested={requested_refresh_count}, '
                     f'reserved={refresh_count}, local_survival_target={local_survival_target}, '
-                    f'elitism={elitism}')
+                    f'elitism={elitism}, '
+                    f'diversity_pressure={"hard" if diverse_fill else "fitness_only"}')
             parents_mols, children_smi_list, unique_smi = [], [], set()
             for mutation_position, child_smi in population.mutation:
                 parent_mol = population.chromosomes[mutation_position]
@@ -1321,12 +1347,14 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                                          if mol.GetProp('__smi') not in dead_smis]
             local_candidate_smis = {
                 mol.GetProp('__smi') for mol in parents_and_children_list}
+            recent_population_pool_smis = previous_population_smis | local_candidate_smis
 
             # recalculate fitness by dynamic docking score scaling
             mols_with_fitness = dynamic_fitness.calculate_full_fitness(
                 parents_and_children_list=parents_and_children_list,
                 n_mol_fitness_terms=n_mol_fitness_terms,
                 scoring=scoring, pool=pool, norm_func=norm_func)
+            local_pool_empty = len(mols_with_fitness) == 0
 
             # FIX F15: local counter, the parameter must stay unchanged. See FIXES.md
             n_mols_to_select = local_survival_target
@@ -1336,21 +1364,23 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                 logging.debug(f'Not enough unique candidates. Leave {diff} positions for DB '
                               f'archive filling')
             if len(mols_with_fitness) == 0: # no mols were selected
-                logging.warning('Lost all molecules, no child molecule was generated. '
-                                'Revert population to init molecules')
-                initial_mols = [Chem.Mol(i) for i in random_object.choice(initial_mols_list,
-                                size=min(population_size, len(initial_mols_list)),
-                                                                          replace=False)]
-                # choose random from db or parents or previous population?
-                mols_with_fitness = dynamic_fitness.calculate_full_fitness(
-                    parents_and_children_list=initial_mols,
-                    n_mol_fitness_terms=n_mol_fitness_terms,
-                    scoring=scoring, pool=pool, norm_func=norm_func)
-                # FIX F8: keep the population if nothing has a docking score. See FIXES.md
-                if len(mols_with_fitness) == 0:
-                    logging.warning(f'No molecule with a docking score is available for '
-                                    f'population {population.n}. The population is kept as is.')
-                    continue
+                # Seeds are explicit only during initialization and lifetime restarts. Here they
+                # remain eligible as ordinary alive DB rows and therefore follow the same archive
+                # diversity, fitness, quota and uniqueness policy as every other molecule.
+                if refresh_count:
+                    if elitism and refresh_count < requested_refresh_count:
+                        refresh_count = min(requested_refresh_count, population_size)
+                        local_survival_target = population_size - refresh_count
+                    logging.warning(
+                        f'No eligible local molecule is available for population {population.n}. '
+                        f'Partial archive refresh will attempt to fill the population; elitism is '
+                        f'skipped for this iteration.')
+                else:
+                    logging.warning(
+                        f'No eligible local molecule is available for population {population.n}. '
+                        f'DB archive filling will be attempted; elitism is skipped for this '
+                        f'iteration.')
+                n_mols_to_select = 0
 
             # OPTION --fitness_sharing: retain the original values for elitism and use a separate
             # shared copy only for selection. This runs before fallback duplicates are added, so
@@ -1383,7 +1413,7 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
             # logging.debug(f'{offset_id_fitness_list} {offset_id_fitness_list[:, 1]}')
             new_chromosomes_mols = []
             best_score = None
-            if elitism:
+            if elitism and len(mols_with_fitness):
                 if fitness_sharing is None:
                     # Preserve the existing order and selection exactly when the option is off.
                     mols_with_fitness = np.array(
@@ -1475,8 +1505,8 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                     # objective until every requested fitness term has been calculated.
                     archive_rows = [row for row in archive_rows if row[2] is not None]
 
-                # Primary refresh candidates are genuine archive reintroductions: neither members
-                # of the previous population nor any parent/child candidate of this iteration.
+                # Primary refresh candidates come from outside this population's recent search
+                # neighbourhood: neither previous-population members nor current local candidates.
                 while refresh_archive_injections < refresh_count:
                     selected_smis = {
                         mol.GetProp('__smi') for mol in new_chromosomes_mols}
@@ -1494,7 +1524,8 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                         quota=scaffold_quota, diverse_fill=diverse_fill,
                         random_object=random_object, scoring=scoring,
                         n_mol_fitness_terms=n_mol_fitness_terms, n_iteration=n_iteration,
-                        reason='partial archive refresh', allow_copies=False)
+                        reason='partial archive refresh', allow_copies=False,
+                        allow_quota_violations=False)
                     if not selected_refresh_rows:
                         break
                     refresh_mols = database.get_mols_from_db(
@@ -1514,9 +1545,9 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                         new_chromosomes_mols.append(mol)
                         refresh_archive_injections += 1
 
-                # If genuine archive history cannot fill every reserved slot, restore ordinary
-                # survival semantics from unused local parent/child candidates before considering
-                # arbitrary older DB molecules.
+                # If the population-external archive pool cannot fill every reserved slot, restore
+                # ordinary survival semantics from unused local parent/child candidates before
+                # considering unrestricted DB molecules.
                 n_local_fallback = refresh_count - refresh_archive_injections
                 if n_local_fallback:
                     selected_smis = {
@@ -1538,38 +1569,85 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
 
             deficit = population_size - len(new_chromosomes_mols)
             archive_injections = archive_copies = 0
+            # Do not retry a row which already failed during the primary refresh stage.
+            archive_unreadable_smis = set(refresh_unreadable_smis)
             if deficit > 0:
                 if archive_rows is None:
                     database.ensure_diversity_scaffolds(conn)
                     archive_rows = database.get_alive_docked_mol_diversity_terms(conn, scoring)
+                    if n_mol_fitness_terms > 0:
+                        archive_rows = [row for row in archive_rows if row[2] is not None]
                 archive_scaffolds = {_diversity_key_for_row(row) for row in archive_rows}
+                n_preferred_archive = sum(
+                    row[0] not in recent_population_pool_smis for row in archive_rows)
+                diversity_pressure = ('hard' if diverse_fill and local_pool_empty
+                                      else 'soft' if diverse_fill else 'fitness_only')
                 logging.debug(
                     f'Iteration {n_iteration} population archive fill: {deficit} positions '
                     f'missing, diverse_fill={diverse_fill}, '
+                    f'diversity_pressure={diversity_pressure}, '
                     f'{len(archive_rows)} eligible DB molecules, '
+                    f'{n_preferred_archive} outside the previous/current population pool, '
                     f'{len(archive_scaffolds)} DB scaffolds, '
                     f'{len({_diversity_key_for_mol(mol) for mol in new_chromosomes_mols})} '
                     f'scaffolds currently represented')
-                selected_archive_rows, archive_stats = _select_population_archive_rows(
-                    rows=archive_rows, selected_mols=new_chromosomes_mols,
-                    n_to_select=deficit, quota=scaffold_quota,
-                    diverse_fill=diverse_fill, random_object=random_object, scoring=scoring,
-                    n_mol_fitness_terms=n_mol_fitness_terms, n_iteration=n_iteration)
-                archive_mols = database.get_mols_from_db(
-                    conn=conn, id_list=[row[0] for row in selected_archive_rows], id_term='smi')
-                archive_by_smi = {mol.GetProp('__smi'): mol for mol in archive_mols}
-                for row in selected_archive_rows:
-                    mol = archive_by_smi.get(row[0])
-                    if mol is None:
-                        logging.warning(
-                            f'Iteration {n_iteration}: population archive candidate {row[0]} '
-                            f'could not be read from DB and was skipped.')
-                        continue
-                    mol = Chem.Mol(mol)
-                    mol.SetIntProp('__lifetime', 0)
-                    new_chromosomes_mols.append(mol)
-                    archive_injections += 1
-                archive_copies = archive_stats['copies']
+                # Retry after unreadable rows so all readable unique candidates are exhausted
+                # before the population-size-preserving copy fallback below.
+                while archive_injections < deficit:
+                    selectable_archive_rows = [
+                        row for row in archive_rows
+                        if row[0] not in archive_unreadable_smis]
+                    selected_archive_rows, _ = _select_population_archive_rows(
+                        rows=selectable_archive_rows, selected_mols=new_chromosomes_mols,
+                        n_to_select=deficit - archive_injections, quota=scaffold_quota,
+                        diverse_fill=diverse_fill, random_object=random_object, scoring=scoring,
+                        n_mol_fitness_terms=n_mol_fitness_terms, n_iteration=n_iteration,
+                        allow_copies=False,
+                        deprioritized_smis=recent_population_pool_smis,
+                        hard_unseen=local_pool_empty)
+                    if not selected_archive_rows:
+                        break
+                    archive_mols = database.get_mols_from_db(
+                        conn=conn, id_list=[row[0] for row in selected_archive_rows], id_term='smi')
+                    archive_by_smi = {mol.GetProp('__smi'): mol for mol in archive_mols}
+                    for row in selected_archive_rows:
+                        mol = archive_by_smi.get(row[0])
+                        if mol is None:
+                            archive_unreadable_smis.add(row[0])
+                            logging.warning(
+                                f'Iteration {n_iteration}: population archive candidate {row[0]} '
+                                f'could not be read from DB and was skipped.')
+                            continue
+                        mol = Chem.Mol(mol)
+                        mol.SetIntProp('__lifetime', 0)
+                        new_chromosomes_mols.append(mol)
+                        archive_injections += 1
+
+                # Every eligible unique row has now either been loaded or marked unreadable. If
+                # positions are still missing, preserve the established weighted archive-copy
+                # semantics rather than routing DB-derived copies through the local-survivor
+                # fallback (which would also age them immediately).
+                n_archive_copies = deficit - archive_injections
+                if n_archive_copies:
+                    selected_by_smi = {
+                        mol.GetProp('__smi'): mol for mol in new_chromosomes_mols}
+                    readable_archive_rows = [
+                        row for row in archive_rows
+                        if row[0] in selected_by_smi
+                        and row[0] not in archive_unreadable_smis]
+                    selected_copy_rows, copy_stats = _select_population_archive_rows(
+                        rows=readable_archive_rows, selected_mols=new_chromosomes_mols,
+                        n_to_select=n_archive_copies, quota=scaffold_quota,
+                        diverse_fill=diverse_fill, random_object=random_object, scoring=scoring,
+                        n_mol_fitness_terms=n_mol_fitness_terms, n_iteration=n_iteration,
+                        deprioritized_smis=recent_population_pool_smis,
+                        hard_unseen=local_pool_empty)
+                    for row in selected_copy_rows:
+                        mol = Chem.Mol(selected_by_smi[row[0]])
+                        mol.SetIntProp('__lifetime', 0)
+                        new_chromosomes_mols.append(mol)
+                        archive_injections += 1
+                    archive_copies += copy_stats['copies']
 
             if len(new_chromosomes_mols) < population_size:
                 n_fallback = population_size - len(new_chromosomes_mols)
@@ -1577,6 +1655,11 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                     fallback_idxs = random_object.choice(
                         range(len(mols_with_fitness)), size=n_fallback, replace=True, p=probs)
                     fallback_mols = [mols_with_fitness[int(idx), 0] for idx in fallback_idxs]
+                elif len(new_chromosomes_mols) == 0:
+                    logging.warning(
+                        f'No eligible local or archive molecule is available for population '
+                        f'{population.n}. The population is kept as is.')
+                    continue
                 else:
                     # Elitism can remove the only unique candidate from the weighted pool. If DB
                     # reconstruction also failed, copies of that elite are the only safe way to
@@ -1634,6 +1717,7 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                     f'diverse_fill={diverse_fill}, '
                     f'normal_survivors={len(selected_idxs) + int(elitism) + refresh_local_fallbacks}, '
                     f'archive_injections={archive_injections}, archive_copies={archive_copies}, '
+                    f'archive_unreadable={len(archive_unreadable_smis)}, '
                     f'{len(new_chromosomes_mols)} molecules, '
                     f'{len({mol.GetProp("__smi") for mol in new_chromosomes_mols})} unique, '
                     f'{len(final_counts)} unique scaffolds, '
