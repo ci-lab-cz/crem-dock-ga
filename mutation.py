@@ -1367,19 +1367,14 @@ def accept_mutation(conn, current_replicas_populations, T_overall,
                 # Seeds are explicit only during initialization and lifetime restarts. Here they
                 # remain eligible as ordinary alive DB rows and therefore follow the same archive
                 # diversity, fitness, quota and uniqueness policy as every other molecule.
-                if refresh_count:
-                    if elitism and refresh_count < requested_refresh_count:
-                        refresh_count = min(requested_refresh_count, population_size)
-                        local_survival_target = population_size - refresh_count
-                    logging.warning(
-                        f'No eligible local molecule is available for population {population.n}. '
-                        f'Partial archive refresh will attempt to fill the population; elitism is '
-                        f'skipped for this iteration.')
-                else:
-                    logging.warning(
-                        f'No eligible local molecule is available for population {population.n}. '
-                        f'DB archive filling will be attempted; elitism is skipped for this '
-                        f'iteration.')
+                # With no local survivor, every position already needs archive recovery. A
+                # separate partial-refresh stage cannot add anything and would only split the same
+                # hard, population-external-first DB selection across two code paths.
+                refresh_count = 0
+                logging.warning(
+                    f'No eligible local molecule is available for population {population.n}. '
+                    f'DB archive filling will attempt to rebuild the complete population; '
+                    f'elitism and partial refresh are skipped for this iteration.')
                 n_mols_to_select = 0
 
             # OPTION --fitness_sharing: retain the original values for elitism and use a separate
