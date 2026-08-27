@@ -2260,6 +2260,10 @@ def main():
                           f'the correct output DB was supplied.')
         with sqlite3.connect(args.output) as conn:
             checkpoint_iteration = database.get_population_checkpoint_iteration(conn)
+        if checkpoint_iteration is None and iteration != 1:
+            raise RuntimeError(
+                f'{args.output} has no exact population checkpoint and cannot be continued. '
+                f'Output DBs created before zgenetic_population_state are not supported.')
         # make_docking = True
         restore_iteration = (checkpoint_iteration if checkpoint_iteration is not None
                              else iteration - 1)
