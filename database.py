@@ -985,6 +985,16 @@ def log_last_iteration_to_db(conn, current_replicas_populations, n_iteration=Non
     :param n_iteration: completed population iteration; inferred only for old direct callers
     :return:
     """
+    if len(current_replicas_populations) == 0:
+        raise ValueError('Refuse to replace the population checkpoint with no populations.')
+    empty_population_ids = [
+        population.n for population in current_replicas_populations
+        if len(population.chromosomes) == 0]
+    if empty_population_ids:
+        raise ValueError(
+            f'Refuse to replace the population checkpoint with empty populations: '
+            f'{empty_population_ids}')
+
     cur = conn.cursor()
     _ensure_population_state_table(cur)
     if n_iteration is None:
