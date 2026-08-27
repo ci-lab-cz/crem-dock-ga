@@ -1262,7 +1262,8 @@ class GeneticAlgorithm(object):
         conn = self.get_conn()
         try:
             database.log_last_iteration_to_db(conn=conn,
-                                              current_replicas_populations=self.current_replicas_populations)
+                                              current_replicas_populations=self.current_replicas_populations,
+                                              n_iteration=self.n_iteration)
         finally:
             conn.close()
 
@@ -1297,7 +1298,8 @@ class GeneticAlgorithm(object):
         conn = self.get_conn()
         try:
             database.log_last_iteration_to_db(conn=conn,
-                                              current_replicas_populations=self.current_replicas_populations)
+                                              current_replicas_populations=self.current_replicas_populations,
+                                              n_iteration=self.n_iteration)
         finally:
             conn.close()
 
@@ -1345,6 +1347,9 @@ class GeneticAlgorithm(object):
             try:
                 self.current_replicas_populations, self.smi_uniq_pool, self.initial_mols_list, self.n_mol = (
                     database.restore_populations_fromdb(conn, return_duplicates=self.return_duplicates))
+                checkpoint_iteration = database.get_population_checkpoint_iteration(conn)
+                if checkpoint_iteration is not None:
+                    self.n_iteration = checkpoint_iteration
                 if len(self.current_replicas_populations) != 1:
                     raise ValueError('The stored run contains multiple populations, which is no longer supported. '
                                      'Please restart with a single population run.')
@@ -2253,11 +2258,22 @@ def main():
             raise IOError(f'The last iteration could not be retrieved from {args.output}: the DB '
                           f'contains no molecules. Remove the DB to start a new run or check that '
                           f'the correct output DB was supplied.')
+        with sqlite3.connect(args.output) as conn:
+            checkpoint_iteration = database.get_population_checkpoint_iteration(conn)
         # make_docking = True
-        logging.info(f'Start iteration from Iteration {iteration - 1} ')
+        restore_iteration = (checkpoint_iteration if checkpoint_iteration is not None
+                             else iteration - 1)
+        if checkpoint_iteration is not None and checkpoint_iteration < iteration - 1:
+            logging.warning(
+                f'The DB contains molecules through iteration {iteration - 1}, but its latest '
+                f'complete population checkpoint is iteration {checkpoint_iteration}. Resume '
+                f'from the checkpoint; molecules saved by the interrupted later iteration remain '
+                f'in the archive.')
+        logging.info(f'Start iteration from Iteration {restore_iteration} ')
 
     else:
         iteration = None
+        checkpoint_iteration = None
 
     if args.population_size < 1:
         raise ValueError(f'Population size should be a positive number: {args.population_size}')
@@ -2396,9 +2412,10 @@ def main():
     # database.save_genetic_params(fname=args.output, param=yaml.dump(gen_params))
 
     if iteration is not None:
-        if iteration != 1:
+        if checkpoint_iteration is not None or iteration != 1:
             # make func set attr?
-            g.n_iteration = iteration - 1
+            g.n_iteration = (checkpoint_iteration if checkpoint_iteration is not None
+                             else iteration - 1)
             g.restore_population_from_db()
         else:
             g.n_iteration = 0

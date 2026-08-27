@@ -71,6 +71,19 @@ def create_db(fname, args, args_to_save):
     conn.close()
 
 
+def _ensure_population_state_table(cur):
+    """Create the exact population-checkpoint table for new or upgraded output DBs."""
+    cur.execute("""CREATE TABLE IF NOT EXISTS zgenetic_population_state
+                (
+                 iteration INTEGER NOT NULL,
+                 population_id INTEGER NOT NULL,
+                 position INTEGER NOT NULL,
+                 smi TEXT NOT NULL,
+                 lifetime INTEGER NOT NULL CHECK (lifetime >= 0),
+                 PRIMARY KEY (iteration, population_id, position)
+                )""")
+
+
 def add_genetic_columns(fname):
     conn = sqlite3.connect(fname)
     cur = conn.cursor()
@@ -82,6 +95,7 @@ def add_genetic_columns(fname):
               population_id INTEGER PRIMARY KEY,
               population_set TEXT
             )""")
+    _ensure_population_state_table(cur)
 
     cur.execute("ALTER TABLE setup ADD genetic_params TEXT")
 
@@ -846,8 +860,6 @@ def restore_populations_fromdb(conn, return_duplicates=True):
     """
     cur = conn.cursor()
 
-    res = list(cur.execute("SELECT * FROM zgenetic_iteration"))
-
     current_replicas_populations = []
 
     all_generated_smi = [row[0] for row in cur.execute("SELECT smi FROM mols")]
@@ -858,15 +870,57 @@ def restore_populations_fromdb(conn, return_duplicates=True):
 
     from gencrem import Population
 
-    for n_population, smi_ids in res:
-        smi_ids = smi_ids.split(',')
-        mols = get_mols_from_db(conn=conn, id_list=smi_ids, id_term='smi')
-        # to proceed with duplicates
-        mols_smi_dict = {mol.GetProp('__smi'): mol for mol in mols}
-        chromosomes = [Chem.Mol(mols_smi_dict[smi]) for smi in smi_ids if smi in
-                       mols_smi_dict.keys()]
-        population = Population(chromosomes, n=n_population)
-        current_replicas_populations.append(population)
+    checkpoint_iteration = get_population_checkpoint_iteration(conn)
+    if checkpoint_iteration is not None:
+        state_rows = list(cur.execute(
+            """SELECT population_id, position, smi, lifetime
+               FROM zgenetic_population_state
+               WHERE iteration = ?
+               ORDER BY population_id, position""",
+            (checkpoint_iteration,)))
+        rows_by_population = {}
+        for n_population, position, smi, lifetime in state_rows:
+            rows_by_population.setdefault(n_population, []).append((position, smi, lifetime))
+
+        for n_population, rows in rows_by_population.items():
+            positions = [row[0] for row in rows]
+            if positions != list(range(len(rows))):
+                raise RuntimeError(
+                    f'Population checkpoint for iteration {checkpoint_iteration}, population '
+                    f'{n_population} has invalid positions: {positions}')
+            smi_ids = [row[1] for row in rows]
+            mols = get_mols_from_db(conn=conn, id_list=smi_ids, id_term='smi')
+            mols_smi_dict = {mol.GetProp('__smi'): mol for mol in mols}
+            missing_smis = sorted(set(smi_ids) - set(mols_smi_dict))
+            if missing_smis:
+                raise RuntimeError(
+                    f'Population checkpoint for iteration {checkpoint_iteration} references '
+                    f'molecules which cannot be restored from DB: {missing_smis}')
+            chromosomes = []
+            for _, smi, lifetime in rows:
+                mol = Chem.Mol(mols_smi_dict[smi])
+                mol.SetIntProp('__lifetime', lifetime)
+                chromosomes.append(mol)
+            current_replicas_populations.append(Population(chromosomes, n=n_population))
+        logging.info(
+            f'Restored population checkpoint from iteration {checkpoint_iteration} with exact '
+            f'position lifetimes.')
+    else:
+        # Backward compatibility for databases written before exact population checkpoints.
+        # get_mols_from_db() initializes every lifetime to zero because the legacy table stores
+        # only comma-separated SMILES.
+        res = list(cur.execute(
+            "SELECT population_id, population_set FROM zgenetic_iteration ORDER BY population_id"))
+        for n_population, smi_ids in res:
+            smi_ids = smi_ids.split(',')
+            mols = get_mols_from_db(conn=conn, id_list=smi_ids, id_term='smi')
+            mols_smi_dict = {mol.GetProp('__smi'): mol for mol in mols}
+            chromosomes = [Chem.Mol(mols_smi_dict[smi]) for smi in smi_ids
+                           if smi in mols_smi_dict]
+            current_replicas_populations.append(Population(chromosomes, n=n_population))
+        if res:
+            logging.warning('Restore the legacy population checkpoint without saved lifetimes; '
+                            'all population lifetimes start from zero.')
 
     n_mol = len(list(cur.execute("SELECT id FROM mols WHERE parent_id IS NOT NULL")))
 
@@ -875,6 +929,20 @@ def restore_populations_fromdb(conn, return_duplicates=True):
 
     cur.close()
     return current_replicas_populations, smi_uniq_pool, initial_mols_list, n_mol
+
+
+def get_population_checkpoint_iteration(conn):
+    """Return the latest exact population-checkpoint iteration, or None for a legacy DB."""
+    cur = conn.cursor()
+    table_exists = cur.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'zgenetic_population_state'").fetchone()
+    if not table_exists:
+        cur.close()
+        return None
+    row = cur.execute("SELECT MAX(iteration) FROM zgenetic_population_state").fetchone()
+    cur.close()
+    return row[0]
 
 
 def insert_random_starting_structures_to_db(conn, fname, out_dbname, prefix):
@@ -904,19 +972,37 @@ def insert_random_starting_structures_to_db(conn, fname, out_dbname, prefix):
     return make_docking
 
 
-def log_last_iteration_to_db(conn, current_replicas_populations):
+def log_last_iteration_to_db(conn, current_replicas_populations, n_iteration=None):
     """
-    save logging info (population id, population smi set) to output db
+    Save the latest legacy population representation and an exact ordered checkpoint.
+
+    The previous checkpoint is replaced by the new one. Updating the legacy table, deleting the
+    old checkpoint and inserting every new position happen in one transaction, so an interrupted
+    write leaves the previous complete checkpoint recoverable.
+
     :param conn:
     :param current_replicas_populations: list of Population classes
+    :param n_iteration: completed population iteration; inferred only for old direct callers
     :return:
     """
     cur = conn.cursor()
+    _ensure_population_state_table(cur)
+    if n_iteration is None:
+        row = cur.execute("SELECT MAX(iteration) FROM mols").fetchone()
+        n_iteration = row[0] if row and row[0] is not None else 0
+    cur.execute("DELETE FROM zgenetic_population_state")
     for n, population in enumerate(current_replicas_populations):
         smi_list = ','.join([m.GetProp('__smi') for m in population.chromosomes])
         cur.execute("""INSERT OR REPLACE INTO zgenetic_iteration
                        (population_id, population_set) VALUES (?, ?)""",
                     (population.n, smi_list))
+        cur.executemany(
+            """INSERT INTO zgenetic_population_state
+               (iteration, population_id, position, smi, lifetime)
+               VALUES (?, ?, ?, ?, ?)""",
+            [(n_iteration, population.n, position, mol.GetProp('__smi'),
+              mol.GetIntProp('__lifetime') if mol.HasProp('__lifetime') else 0)
+             for position, mol in enumerate(population.chromosomes)])
     conn.commit()
     cur.close()
 

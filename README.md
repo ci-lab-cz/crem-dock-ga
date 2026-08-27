@@ -408,6 +408,12 @@ python gencrem.py -o run.db --n_iteration 200 -c 32
 - All settings are restored from the DB, so they cannot change silently. Only `--output`, `--db`, `--hostfile`, `--ncpu`, `--n_iteration`, `--n_mols` and `--config` may be given again.
 - `--n_iteration` and `--n_mols` are the **totals** of the DB, not additional ones: a DB with 40 molecules and `--n_mols 100` generates 60 more.
 - The molecules of the previous runs are known to the generator, so they are not generated again.
+- New databases checkpoint every population position and its exact lifetime after each completed
+  population selection. A continued run restores the latest checkpoint, including duplicate
+  positions and their independent counters. Older databases remain compatible, but their legacy
+  population record has no lifetime information, so restored lifetimes start from zero with a
+  warning. RNG state and an iteration interrupted before its population checkpoint are not
+  restored, so continuation is not bit-for-bit deterministic.
 - If another fragment database is given (`-d/--db`), the dead-end marks are removed, because the molecules can have replacements again.
 
 [Return to the TOC](#table-of-contents)
